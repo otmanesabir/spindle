@@ -4,7 +4,7 @@
 | --- | --- |
 | **No sound. Check that your headphones are connected.** | Connect them in the Kindle's Bluetooth settings, then press play. |
 | **Headphones disconnected** | Reconnect them and press play. Spindle never starts again by itself. |
-| USB-C headphones stay silent | They are not supported yet: the Paperwhite's port did not react to a pair plugged in directly. Use Bluetooth. Wired headphones can be used with a small Bluetooth receiver that has a headphone jack. |
+| USB-C headphones stay silent | Run the installer again and turn them on; this needs firmware 5.19.2. Then open Spindle, plug them in and wait a few seconds. Headphones that take no power from the Kindle cannot work. Some pairs may not work at all, because only Apple's EarPods have been tried. |
 | Music stops when you connect a computer | The Kindle gives its storage to the computer. Eject it and tap Spindle. |
 | **Choose Spindle in Spotify**, but Spindle is not listed | Put the phone on the same Wi-Fi as the Kindle. Guest networks often keep devices apart. |
 | **Spotify's player needs an update** | Press Update. Spotify stops each version after about three months. |
