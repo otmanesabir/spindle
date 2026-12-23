@@ -44,8 +44,9 @@ are not tried again until you press play or wake the Kindle.
 If you swap headphones for a computer within a second, you may have to plug the computer in again.
 Headphones that take no power from the Kindle cannot work.
 
-The buttons on the cord play, pause and change the volume, also while you read. Spindle reads them from
-the kernel, and nothing else on the Kindle gets them meanwhile.
+Spindle also reads the buttons on the cord from the kernel, to play, pause and change the volume, also
+while you read. It asks the kernel to keep them from other programs meanwhile. This has not been tried
+on a real Kindle yet.
 
 ## Where things are
 
