@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>Spindle</title>
+  <rect width="512" height="512" rx="104"/>
+  <rect x="230" y="46" width="52" height="420" rx="26" fill="#fff"/>
+  <ellipse cx="256" cy="288" rx="210" ry="114" fill="#fff"/>
+  <path d="M100 314a162 82 0 0 0 98 54M412 262a162 82 0 0 0-82-48" fill="none" stroke="#000" stroke-width="22" stroke-linecap="round"/>
+  <ellipse cx="256" cy="284" rx="86" ry="44"/>
+  <path d="M230 72a26 26 0 0 1 52 0v210a26 13 0 0 1-52 0z" fill="#fff"/>
+</svg>
