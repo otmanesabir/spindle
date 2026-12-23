@@ -97,8 +97,9 @@ elif tool == "aplay":
             sound.write(data)
             sound.flush()
             time.sleep(len(data) / 176400)
-elif tool == "gst-launch-0.10":
-    if read("audioOutputConnected", "0") == "0":
+elif tool.startswith("gst-launch-"):
+    form = "audio/x-raw-int," if tool == "gst-launch-0.10" else "audio/x-raw,format=S16LE,layout=interleaved,"
+    if not any(argument.startswith(form) for argument in arguments) or read("audioOutputConnected", "0") == "0":
         sys.exit(1)
     with open(state / "sound", "ab") as sound:
         while data := sys.stdin.buffer.read1(16384):

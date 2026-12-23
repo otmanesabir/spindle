@@ -307,7 +307,7 @@ def a_check_changes_nothing(computer):
     before = computer.files(computer.kindle)
     found = computer.check()
     assert found == {
-        "package": "ok", "kindle": "connected", "model": "paperwhite 11", "firmware": "5.19.2",
+        "package": "ok", "kindle": "connected", "model": "paperwhite 11", "model_tried": True, "firmware": "5.19.2",
         "firmware_tried": True, "jailbreak": "signs found", "free_mb": 390, "missing_mb": 0,
         "spindle": "not installed", "key": "missing", "sign_in": "unknown", "usb_c": "off", "next": "install",
         "say": "Run the installer in a Terminal.",
@@ -379,7 +379,7 @@ def usb_c_headphones_are_a_choice(computer):
     for version in ("5.19.3", "5.19"):
         (computer.kindle / "system/version.txt").write_text(f"Kindle {version} (4410 030)\n")
         assert computer.check()["usb_c"] == "not possible"
-        computer.start().sees("only possible with software 5.19.2").sees("Return alone is 1").types("3\n")
+        computer.start().sees("only possible on a Paperwhite 11 with software 5.19.2").sees("Return alone is 1").types("3\n")
         computer.sees("Return alone is 1").types("\n")
         assert "experiment" not in computer.ends()
         assert marker not in computer.is_installed()
@@ -393,7 +393,7 @@ def the_wrong_kindle_is_left_alone(computer):
     computer.plug(jailbroken=False)
     before = computer.files(computer.kindle)
     computer.serial("G0922D" + "0" * 10)
-    computer.start().sees("another Kindle model")
+    computer.start().sees("does not support this Kindle model")
     computer.ends(1)
     computer.serial()
     computer.start().sees("Is it a Paperwhite").types("n\n")
@@ -405,6 +405,32 @@ def the_wrong_kindle_is_left_alone(computer):
     computer.installs()
     computer.ends()
     computer.is_installed()
+
+
+def an_untried_kindle_needs_a_yes(computer):
+    """The same software version as on the Paperwhite 11 must not offer the add-on made for that one."""
+    for code, model in (("0T6", "paperwhite 10"), ("3H8", "paperwhite 12")):
+        computer.plug()
+        before = computer.files(computer.kindle)
+        computer.serial("G00" + code + "0" * 10)
+        found = computer.check()
+        assert (found["model"], found["model_tried"], found["usb_c"], found["next"]) == \
+            (model, False, "not possible", "install"), found
+        for no in ("\n", "n\n"):
+            computer.start().sees(f"This is a {model.capitalize()}").sees("Install it anyway?").types(no)
+            computer.ends(1)
+        assert computer.files(computer.kindle) == before
+        computer.start().sees("Install it anyway?").types("y\n").installs(usb_c="")
+        assert "USB-C" not in computer.ends()
+        assert "spindle/usb-c.txt" not in computer.is_installed()
+        computer.plug_again()
+        for name in ("setup.txt", "sign-in.txt"):
+            (computer.kindle / "spindle" / name).unlink()
+        computer.start().chooses("1")
+        assert "Install it anyway?" not in computer.ends(), "an update asked again"
+        shutil.rmtree(computer.volumes)
+        shutil.rmtree(computer.ejected, ignore_errors=True)
+        (computer.root / "opened").unlink(missing_ok=True)
 
 
 def missing_space_is_named(computer):

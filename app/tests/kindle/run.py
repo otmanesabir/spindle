@@ -938,6 +938,15 @@ def sound_system_fails(kindle):
     wait(lambda: kindle.sound() > before + 50_000, "sound again")
 
 
+def newer_kindles_have_another_sound_program(kindle):
+    (kindle.root / "bin/gst-launch-0.10").rename(kindle.root / "bin/gst-launch-1.0")
+    playing(kindle)
+    before = kindle.sound()
+    wait(lambda: kindle.sound() > before + 50_000, "more sound")
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+
+
 def work(pid):
     """Processor time in milliseconds, wake-ups, and bytes written to storage so far."""
     process = pathlib.Path(f"/proc/{pid}")

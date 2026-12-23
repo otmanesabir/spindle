@@ -110,15 +110,24 @@ fn way() -> Way {
 }
 
 fn mixer(rate: u32, channels: u32) -> Command {
-    let program = std::env::var_os("SPINDLE_GST").unwrap_or("gst-launch-0.10".into());
     let form = format!(
         "audio/x-raw-int,endianness=1234,signed=true,width=16,depth=16,\
          rate={rate},channels={channels}"
     );
     let buffer = format!("buffer-time={}", SINK_BUFFER.as_micros());
-    let mut command = Command::new(program);
+    let mut command = Command::new("gst-launch-0.10");
     command.args(["-q", "fdsrc", "fd=0", "blocksize=16384", "!"]);
     command.args([&form, "!", "mixersink", &buffer]);
+    command
+}
+
+/// Newer Kindles have only this version. Its queue would hold a second of sound if it could.
+fn newer_mixer(rate: u32, channels: u32) -> Command {
+    let form =
+        format!("audio/x-raw,format=S16LE,layout=interleaved,rate={rate},channels={channels}");
+    let mut command = Command::new("gst-launch-1.0");
+    command.args(["-q", "fdsrc", "fd=0", "blocksize=16384", "!", &form, "!"]);
+    command.args(["queue", "max-size-buffers=2", "!", "mixersink"]);
     command
 }
 
@@ -137,12 +146,17 @@ impl Output {
             let file = std::fs::File::options().create(true).append(true).open(path)?;
             return Ok(Sink { way, since: Instant::now(), child: None, pipe: Box::new(file) });
         }
-        let mut command = match way {
-            Way::Mixer => mixer(rate, channels),
-            Way::Card(number) => card(number, rate, channels),
+        let start = |mut command: Command| {
+            command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+            end_with_us(&mut command).spawn()
         };
-        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = end_with_us(&mut command).spawn()?;
+        let mut child = match way {
+            Way::Mixer => start(mixer(rate, channels)).or_else(|error| match error.kind() {
+                io::ErrorKind::NotFound => start(newer_mixer(rate, channels)),
+                _ => Err(error),
+            })?,
+            Way::Card(number) => start(card(number, rate, channels))?,
+        };
         let pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         prepare(&pipe);
         Ok(Sink { way, since: Instant::now(), child: Some(child), pipe: Box::new(Pipe(pipe)) })

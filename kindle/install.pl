@@ -36,6 +36,12 @@ my $scopes = 'playlist-read-private playlist-read-collaborative user-library-rea
 
 # The fourth to sixth characters of the serial number, as listed by KOReader.
 my %paperwhite_11 = map { $_ => 1 } qw(1Q0 1PX 1VD 21A 2BJ 2DK 1LG 219 2BH);
+# Models that Spindle should fit, but that nobody has tried yet.
+my %untried = (
+    (map { $_ => 'paperwhite 10' } qw(0PP 0T1 0T2 0T3 0T4 0T5 0T6 0T7 0TJ 0TK 0TL 0TM 0TN 102 103
+        16Q 16R 16S 16T 16U 16V)),
+    (map { $_ => 'paperwhite 12' } qw(33W 33X 346 349 3H3 3H5 3H8 3HA 3J5 3JS)),
+);
 my $tried_firmware = '5.19.2';
 my $music_kb = 130_000;
 my $code_lasts = 8 * 60;
@@ -316,7 +322,8 @@ sub serial {
 sub model {
     my $serial = serial();
     return 'unknown' if $serial eq '';
-    return $paperwhite_11{substr($serial, 3, 3)} ? 'paperwhite 11' : 'other';
+    my $code = substr($serial, 3, 3);
+    return $paperwhite_11{$code} ? 'paperwhite 11' : $untried{$code} // 'other';
 }
 
 # Called after each question and before each change, because another Kindle may be connected by then.
@@ -368,7 +375,8 @@ sub look {
         : $seen{asks} || !-e "$folder/setup.txt" ? 'used'
         : defined $took_key ? ($took_key ? 'used' : 'missing') : 'unclear';
     # The add-on for USB-C headphones fits this model with this software only.
-    $seen{usb_c} = $seen{model} eq 'other' || ($seen{firmware} // '') ne $tried_firmware ? 'not possible'
+    $seen{untried} = $seen{model} =~ /^paperwhite 1[02]$/;
+    $seen{usb_c} = $seen{untried} || $seen{model} eq 'other' || ($seen{firmware} // '') ne $tried_firmware ? 'not possible'
         : -f "$folder/usb-c.txt" ? 'on' : 'off';
     $seen{signed} = -f "$folder/sign-in.txt" || -f "$folder/sign-in-code.txt";
     my $need = $seen{key} =~ /used|unclear/ ? 1000 : $music_kb + 1000;
@@ -425,11 +433,12 @@ sub check {
         my $seen = look($drive, $package);
         my $sign_in = $seen->{asks} ? 'asked for' : $seen->{signed} ? 'waiting for the kindle' : 'unknown';
         push @facts, model => $seen->{model}, firmware => $seen->{firmware} // 'unknown',
+            model_tried => \($seen->{model} eq 'paperwhite 11' ? 'true' : 'false'),
             firmware_tried => \(($seen->{firmware} // '') eq $tried_firmware ? 'true' : 'false'),
             jailbreak => $seen->{jailbreak} ? 'signs found' : 'no signs found',
             free_mb => \int($seen->{free} / 1024), missing_mb => \mb($seen->{missing}),
             spindle => $seen->{spindle}, key => $seen->{key}, sign_in => $sign_in, usb_c => $seen->{usb_c};
-        @next = $seen->{model} eq 'other' ? ('stop', 'This is another Kindle model. Spindle was made for the Paperwhite 11 only.')
+        @next = $seen->{model} eq 'other' ? ('stop', 'Spindle does not support this Kindle model.')
             : !$seen->{jailbreak} && $seen->{key} ne 'used' ? ('jailbreak', $jailbreak_text)
             : $seen->{missing} ? ('free space', space_text($seen))
             : $seen->{spindle} ne 'installed' || $seen->{key} eq 'missing' ? ('install', 'Run the installer in a Terminal.')
@@ -701,7 +710,7 @@ sub choose {
     my ($seen, $mine) = @_;
     my $usb_c = $seen->{usb_c} eq 'on' ? 'Turn off USB-C headphones'
         : $seen->{usb_c} eq 'off' ? 'Turn on USB-C headphones (experimental)'
-        : "USB-C headphones (only possible with software $tried_firmware)";
+        : "USB-C headphones (only possible on a Paperwhite 11 with software $tried_firmware)";
     print "\n", $seen->{spindle} eq 'installed' ? 'Spindle is already on it and complete.'
         : $seen->{spindle} eq 'incomplete' ? 'The copy of Spindle on it is incomplete.'
         : 'Another version of Spindle is on it.', "\n\n",
@@ -733,9 +742,9 @@ sub approve {
     return if $mine->{approved};
     my $firmware = $seen->{firmware} // 'unknown';
     print "\nFound a Kindle, software $firmware, with ", int($seen->{free} / 1024), " MB free.\n";
-    print "Spindle has only been tried with $tried_firmware.\n" if $firmware ne $tried_firmware;
+    print "Spindle has only been tried with $tried_firmware on the Paperwhite 11.\n" if $firmware ne $tried_firmware;
     if ($seen->{model} eq 'other') {
-        leave('This is another Kindle model. Spindle was made for the Paperwhite of the 11th generation only. Nothing was changed.', 1);
+        leave('Spindle does not support this Kindle model. Nothing was changed.', 1);
     }
     if ($seen->{key} eq 'used') {
         choose($seen, $mine);
@@ -745,6 +754,10 @@ sub approve {
         $seen->{model} ne 'unknown'
             or agreed('Is it a Paperwhite of the 11th generation, from 2021, with a 6.8 inch screen?')
             or leave('Spindle was made for that model only. Nothing was changed.', 1);
+        if ($seen->{untried}) {
+            print "\nThis is a \u$seen->{model}. Nobody has tried Spindle on one yet. It may not open or play.\n";
+            agreed('Install it anyway?') or leave('Nothing was changed.', 1);
+        }
         print "\n$jailbreak_text\n" if !$seen->{jailbreak};
         $seen->{jailbreak} or agreed('Is this Kindle already jailbroken?') or leave('Nothing was changed.', 1);
     }
