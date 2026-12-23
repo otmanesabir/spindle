@@ -1,0 +1,8 @@
+# Old copies are overwritten anyway. Clearing them first only gives their space back, which is not modelled.
+/\ new' = [f \in Files |-> Nothing]  ==>  /\ new' = new
+# The private copies go one step earlier. The uninstaller removes them next.
+/\ new' = [f \in Files |-> IF On(f, "drive") THEN Nothing ELSE new[f]]  ==>  /\ new' = [f \in Files |-> IF TRUE THEN Nothing ELSE new[f]]
+# These differ only after the folder on the drive could not be removed: more of what is Spindle's goes.
+/\ setup' = IF setup = "stored" THEN "none" ELSE setup  ==>  /\ setup' = IF TRUE THEN "none" ELSE setup
+/\ file' = [f \in Files |-> IF On(f, "drive") THEN file[f] ELSE Nothing]  ==>  /\ file' = [f \in Files |-> IF FALSE THEN file[f] ELSE Nothing]
+/\ new' = [f \in Files |-> IF On(f, "drive") THEN new[f] ELSE Nothing]  ==>  /\ new' = [f \in Files |-> IF FALSE THEN new[f] ELSE Nothing]

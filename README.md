@@ -21,7 +21,7 @@ ARM build in an emulator. Do not count on it until this line changes.
 ## Install
 
 1. Unzip `spindle-kindle.zip` and copy both folders inside it to your Kindle over USB.
-2. Open `spindle/package/setup.txt`, follow its two steps, and save it as `spindle/setup.txt`.
+2. Open `spindle/setup.txt` on your Kindle, follow its two steps and save it.
 3. Eject the Kindle and tap **Spindle** in your library.
 4. Choose **Spindle** once in the Spotify app on your phone, then sign in on the Kindle.
 

@@ -79,13 +79,15 @@ def main():
         shutil.copyfile(text.resolve(), licences / f"{text.parent.name}.txt")
     shutil.copyfile(bridge, player / "libpulse.so.0")
     shutil.copyfile(program, package / "spindle")
-    shutil.copyfile(HERE / "setup.txt", package / "setup.txt")
     for font in (HERE.parent / "app/assets").glob("*.txt"):
         shutil.copyfile(font, licences / font.name)
     shutil.copyfile(HERE.parent / "LICENSE", licences / "Spindle.txt")
     shutil.copyfile(HERE / "libraries.txt", licences / "Libraries.txt")
     shutil.copyfile(HERE / "Spindle.sh", output / "documents/Spindle.sh")
     shutil.copyfile(HERE / "Uninstall Spindle.sh", output / "spindle/Uninstall Spindle.sh")
+    # Not in the package folder: the owner writes in it, and everything there has a checksum.
+    shutil.copyfile(HERE / "setup.txt", output / "spindle/setup.txt")
+    # Spindle.sh relies on the program being the last one.
     files = sorted(p for p in package.rglob("*") if p.is_file())
     sums = "".join(f"{digest(path)}  {path.relative_to(package)}\n" for path in files)
     (package / "SHA256SUMS").write_text(sums)
