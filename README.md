@@ -34,8 +34,8 @@ copies Spindle and ejects the Kindle. Then:
 1. Unplug the Kindle and tap **Spindle** in its library.
 2. In the Spotify app on your phone, choose **Spindle** as the device once.
 
-Run the same command again to update, repair, sign in again, turn USB-C headphones on or off, or
-remove Spindle. Removing deletes Spindle, Spotify's player and your sign-in, and nothing else.
+Run the same command again to update, repair, sign in again, enter a new key, turn USB-C
+headphones on or off, or remove Spindle. Removing deletes Spindle, Spotify's player and your sign-in, and nothing else.
 
 An AI agent can guide you through it with [this skill](skills/install-spindle/SKILL.md). On Windows,
 [install by hand](docs/by-hand.md).

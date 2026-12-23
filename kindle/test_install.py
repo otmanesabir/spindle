@@ -615,6 +615,16 @@ def the_kindles_own_link_is_used(computer):
         computer.plug_again()
 
 
+def a_new_key_can_be_entered(computer):
+    used_by_the_kindle(computer)
+    computer.start().chooses("4").pastes("Key:", KEY + "\n").sees("What is left to do")
+    text = computer.ends()
+    assert "Client ID" not in text and not [page for page in
+        (computer.root / "opened").read_text().splitlines() if "authorize" in page], text
+    files = computer.is_installed()
+    assert files["spindle/setup.txt"] == f"soloist_key = {KEY}\n"
+
+
 def the_app_behind_the_kindles_link_can_be_replaced(computer):
     """The owner has deleted the Spotify app that Spindle knows. The cable comes out on the way,
     and stays out until the code is too old."""
@@ -849,7 +859,7 @@ def removing_is_prepared(computer):
     computer.plug_again()
     (computer.kindle / "documents/Uninstall Spindle.sh").unlink()
     (computer.root / "free").write_text("0")
-    computer.start().chooses("4").sees("Go on?").types("y\n").sees("tap Uninstall Spindle")
+    computer.start().chooses("5").sees("Go on?").types("y\n").sees("tap Uninstall Spindle")
     computer.ends()
     assert "documents/Uninstall Spindle.sh" in computer.files()
 

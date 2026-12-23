@@ -84,7 +84,8 @@ On a Kindle that has Spindle, it asks what to do:
 | 1, or only Return | Updates or repairs Spindle. If Spindle waits for a sign-in, this does that too. |
 | 2 | Signs in to Spotify again. They may need the Client ID of the app they made for Spindle. |
 | 3 | Turns USB-C headphones on or off. |
-| 4 | Removes Spindle, see below. |
+| 4 | Takes a new key for Spotify's player. The sign-in stays. |
+| 5 | Removes Spindle, see below. |
 
 For a first install, tell them what will come:
 

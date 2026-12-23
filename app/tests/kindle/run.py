@@ -1504,6 +1504,15 @@ def the_installers_sign_in_waits_for_wifi(kindle):
     assert not kept.exists() and not (kindle.drive / SCRIPT).exists()
 
 
+def a_new_key_keeps_the_sign_in(kindle):
+    setup = kindle.drive / "setup.txt"
+    setup.write_text("soloist_key = key-2\n")
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    assert (kindle.state / "key").read_text() == "key-2" and not setup.exists()
+    assert json.loads((kindle.home / "account.json").read_text()) == {"client": "client-1", "refresh": "refresh-1"}
+
+
 def a_wrong_key_keeps_the_sign_in(kindle):
     without_player(kindle)
     installed_with_a_sign_in(kindle)

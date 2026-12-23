@@ -25,7 +25,7 @@ Everything below was tested on a computer.
 | Memory | The most Spindle uses in every scenario, which may not pass 40 MB | At most 13 MB |
 | An hour of constant use | `make soak`: new songs with artwork, headphones swapped, the player killed | 10,218 actions without an error; memory stayed at about 11 MB, with 18 or 19 open files and 15 threads |
 | Left alone for twelve minutes | `make idle`: nine states, such as paused, closed, behind a book, offline or signed out | Memory stays the same, and Spindle ends by itself after ten minutes where it should |
-| The tests themselves | `tests/planted.py` plants 117 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 118 bugs, one at a time | Every bug is noticed |
 | Install, update, repair, uninstall, full storage, damaged files, power lost at every step | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | The installer: a check, a first install, updates, repairs, a full or wrong Kindle, another Kindle connected halfway, wrong keys, a refused or skipped sign-in, the cable pulled at every step, removal | `kindle/test_install.py`, in a real terminal on Linux, with stand-ins for the drive, the browser and a Mac's programs | Pass |
 | From the installer to the library | The real installer, then the real program with what it left, in `app/tests/kindle/run.py` | Pass |

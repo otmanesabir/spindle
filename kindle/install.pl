@@ -1,6 +1,7 @@
 #!/usr/bin/perl
 # Installs Spindle on a Kindle that is connected with its cable. On a Kindle that has Spindle it
-# updates or repairs it, signs in again, turns USB-C headphones on or off, or removes it.
+# updates or repairs it, signs in again, takes a new key, turns USB-C headphones on or off, or
+# removes it.
 # Runs on a Mac or a Linux desktop and uses only programs they come with.
 #
 # usage: install.pl [--check | --remove] [--package FOLDER] [--kindle FOLDER]
@@ -675,7 +676,8 @@ sub ask_client {
 sub write_setup {
     my ($folder, $mine) = @_;
     same_kindle($mine);
-    put("$folder/setup.txt", "soloist_key = $mine->{key}\nclient_id = $mine->{client}\n");
+    my $client = defined $mine->{client} ? "client_id = $mine->{client}\n" : '';
+    put("$folder/setup.txt", "soloist_key = $mine->{key}\n$client");
 }
 
 # ---------------------------------------------------------------- installing
@@ -706,7 +708,8 @@ sub choose {
         '  1  Update or repair Spindle', $seen->{asks} ? ', and sign in' : '', "\n",
         "  2  Sign in to Spotify again\n",
         "  3  $usb_c\n",
-        "  4  Remove Spindle\n";
+        "  4  Enter a new key for Spotify's player\n",
+        "  5  Remove Spindle\n";
     while (!defined $mine->{choice}) {
         my $typed = ask('Type a number and press Return. Return alone is 1:');
         if ($typed eq '' || $typed eq '1') {
@@ -718,6 +721,8 @@ sub choose {
             ask_usb_c($mine) if $seen->{usb_c} eq 'off';
             $mine->{choice} = 'update' if $mine->{usb_c} ne $seen->{usb_c};
         } elsif ($typed eq '4') {
+            $mine->{choice} = 'new key';
+        } elsif ($typed eq '5') {
             $mine->{choice} = 'remove';
         }
     }
@@ -815,13 +820,16 @@ sub install_on {
     return remove_from($drive, $mine) if $mine->{choice} eq 'remove';
     same_kindle($mine);
     erase("$drive/spindle/$_.new") for 'setup.txt', 'sign-in.txt', 'sign-in-code.txt';
-    if ($seen->{key} eq 'used') {
+    if ($seen->{key} eq 'used' && $mine->{choice} ne 'new key') {
         erase("$drive/spindle/setup.txt");
         ask_client($mine) if $mine->{choice} eq 'sign in' && !defined $mine->{client} && !kindles_link($drive);
     } else {
         ask_key($mine, $seen->{entered}{soloist_key}) if !defined $mine->{key};
-        $mine->{client} //= $seen->{entered}{client_id};
-        ask_client($mine) if !defined $mine->{client};
+        # Spindle knows its app already, and keeps it.
+        if ($mine->{choice} ne 'new key') {
+            $mine->{client} //= $seen->{entered}{client_id};
+            ask_client($mine) if !defined $mine->{client};
+        }
         write_setup("$drive/spindle", $mine);
     }
     same_kindle($mine);
