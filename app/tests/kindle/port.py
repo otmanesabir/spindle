@@ -74,12 +74,13 @@ class Port:
         roles = self.register("21")
         if roles is None:
             return
-        # The driver reads settings as binary numbers. What it cannot read counts as nothing.
-        text = (self.driver / "usb_swc").read_text().strip()
-        if text and not text.startswith("0b"):
+        # The driver reads settings as binary numbers without the `0b` it shows them with. What it
+        # cannot read counts as nothing. Its own text ends with a new line, what is written does not.
+        text = (self.driver / "usb_swc").read_text()
+        if text and not text.endswith("\n"):
             self.switch(int(text, 2) if set(text) <= {"0", "1"} else 0)
         text = (self.driver / "low_power").read_text()
-        if text in ("0", "1"):
+        if text in ("0", "1") and not (self.root / "chip/stays awake").exists():
             self.register("15", 0xE0 | 2 * int(text))
         offers = roles == 0x8B
         supplied = self.plug in ("charger", "computer") or self.plug == "sink" and not offers
