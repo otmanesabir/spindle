@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit bridge bridge-arm kindle kindle-arm package installer
+.PHONY: verify lint unit bridge bridge-arm kindle kindle-arm package installer planted
 
 verify: lint unit bridge bridge-arm kindle kindle-arm installer
 
@@ -59,3 +59,7 @@ ifdef KINDLE_ROOT
 	@ln -sfn $(KINDLE_ROOT)/usr target/check/kindle/usr
 	python3 kindle/test.py target/spindle-kindle target/debug/spindle qemu-arm -cpu cortex-a7 -L target/check/kindle $(KINDLE_ROOT)/bin/busybox sh
 endif
+
+# Plants bugs one at a time and checks that a test notices each.
+planted:
+	python3 tests/planted.py

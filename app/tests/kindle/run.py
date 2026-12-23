@@ -13,6 +13,7 @@ import os
 import pathlib
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
@@ -200,12 +202,15 @@ class Kindle:
     def screenshot(self, name):
         folder = pathlib.Path("target/screens")
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / f"{name}.gray").write_bytes(self.picture())
-        subprocess.run(
-            ["magick", "-size", "1236x1648", "-depth", "8", f"gray:{folder}/{name}.gray",
-             str(folder / f"{name}.png")], check=True,
+        (width, height), pixels = SIZE, self.picture()
+        rows = b"".join(b"\0" + pixels[y * width:(y + 1) * width] for y in range(height))
+        chunk = lambda kind, data: (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
         )
-        (folder / f"{name}.gray").unlink()
+        (folder / f"{name}.png").write_bytes(
+            b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b"")
+        )
 
     def stop(self, how=signal.SIGTERM):
         self.process.send_signal(how)
@@ -470,7 +475,7 @@ def music_goes_on_while_reading(kindle):
 
     book = tap_book()
     wait(lambda: set(kindle.picture()) != {0}, "the window again")
-    run = subprocess.run(["pgrep", "-f", f"{PROGRAM.name} run$"], capture_output=True, text=True)
+    run = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", " run$"], capture_output=True, text=True)
     ours = [p for p in run.stdout.split() if str(kindle.home).encode() in
             pathlib.Path(f"/proc/{p}/environ").read_bytes()]
     os.kill(int(ours[-1]), signal.SIGKILL)
@@ -611,7 +616,8 @@ def check(scenario):
         return True
     except Exception:
         report = [f"FAIL  {scenario.__name__}, files in {kindle.root}", traceback.format_exc()]
-        report.append((kindle.root / "errors").read_text()[-600:])
+        errors = kindle.root / "errors"
+        report.append(errors.read_text()[-600:] if errors.exists() else "")
         print("\n".join(report), flush=True)
         kindle.screenshot(f"failed-{scenario.__name__}")
         kindle.close()

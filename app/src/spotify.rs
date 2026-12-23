@@ -21,9 +21,7 @@ pub struct Spotify {
 fn unexpected(status: u16, body: &[u8]) -> Failure {
     let reply = Json::parse(&String::from_utf8_lossy(body)).unwrap_or(Json::Null);
     if reply.at("error").at("reason").text() == Some("PREMIUM_REQUIRED") {
-        return Failure::Network(
-            "Your account needs Spotify Premium.".into(),
-        );
+        return Failure::Network("Your account needs Spotify Premium.".into());
     }
     Failure::Network(match status {
         403 => "Spotify does not allow this for your account.".into(),
