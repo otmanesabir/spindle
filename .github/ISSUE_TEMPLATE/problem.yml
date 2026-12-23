@@ -1,0 +1,28 @@
+name: Something does not work
+description: Report a problem with Spindle on a Kindle or with the installer
+body:
+  - type: input
+    id: kindle
+    attributes:
+      label: Kindle model and firmware
+      placeholder: Paperwhite 11, 5.19.2
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Spindle version
+  - type: textarea
+    id: happened
+    attributes:
+      label: What did you do, and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: >-
+        On the Kindle press Save a report, or take spindle/install.txt if Spindle does not open.
+        Read it before you paste it. Never post setup.txt, sign-in.txt or sign-in-code.txt.
+      render: text

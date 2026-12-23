@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted soak bench
+.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
 
 verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 
@@ -62,6 +62,10 @@ package:
 	cargo build -q --release -p spindle-bridge --target armv7-unknown-linux-gnueabihf
 	python3 kindle/package.py target/armv7-unknown-linux-musleabihf/release/spindle target/armv7-unknown-linux-gnueabihf/release/libpulse.so target/spindle-kindle
 
+# The files of a GitHub release, in target/release-files.
+release: package
+	python3 kindle/release.py target/spindle-kindle.zip target/release-files
+
 # Set KINDLE_ROOT to an unpacked firmware to also use the Kindle's own shell.
 installer: package
 	cargo build -q -p spindle
@@ -78,6 +82,11 @@ endif
 soak:
 	cargo build -q -p spindle
 	python3 app/tests/kindle/soak.py target/debug/spindle 60
+
+# Leaves Spindle alone in every state for longer than the ten minutes after which it ends by itself.
+idle:
+	cargo build -q -p spindle
+	python3 app/tests/kindle/idle.py target/debug/spindle 12
 
 # Measures memory, effort and speed on this computer, with a stand-in for Spotify's player.
 bench: package

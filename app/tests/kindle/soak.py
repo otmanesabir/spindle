@@ -67,4 +67,5 @@ def main():
     sys.exit(0 if late[0] <= early[0] * 1.05 + 200 and late[1] <= early[1] + 2 and late[2] <= early[2] + 2 else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
