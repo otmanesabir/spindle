@@ -138,6 +138,6 @@ For anything else, read [troubleshooting](../../docs/troubleshooting.md). `spind
 
 ## Remove
 
-Ask first. The person then runs the command from step 3, chooses 4, unplugs the Kindle and taps
+Ask first. The person then runs the command from step 3, chooses 5, unplugs the Kindle and taps
 **Uninstall Spindle** in its library. Only that tap removes the program and the sign-in.
 Check that both Spindle entries are gone from the library.
