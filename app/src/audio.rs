@@ -1,0 +1,271 @@
+//! Receives sound from the bridge and feeds the Kindle's own GStreamer.
+//!
+//! The Kindle's sink process runs only while there is sound, so the device can sleep when paused.
+
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const FORMAT: u32 = 1;
+const PCM: u32 = 2;
+const CORK: u32 = 3;
+const FLUSH: u32 = 5;
+const PLAYED: u32 = 1;
+const LATENCY: u32 = 2;
+
+const MAX_MESSAGE: usize = 1 << 20;
+/// Small enough that pausing is quick, large enough to ride out a busy moment.
+const PIPE_BYTES: i32 = 16 * 1024;
+const SINK_BUFFER: Duration = Duration::from_millis(300);
+/// How long the sink stays open after a pause.
+const IDLE: Duration = Duration::from_secs(20);
+/// A sink that dies this many times without lasting in between is treated as missing headphones.
+const MAX_FAILURES: u32 = 3;
+const LASTING: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq)]
+pub enum Sound {
+    /// The Kindle would not take the sound, usually because no headphones are connected.
+    Refused,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Output {
+    Kindle,
+    /// Raw 16-bit sound, for tests.
+    File(PathBuf),
+}
+
+struct Sink {
+    since: Instant,
+    child: Option<Child>,
+    pipe: Box<dyn Write + Send>,
+}
+
+impl Output {
+    fn open(&self, rate: u32, channels: u32) -> io::Result<Sink> {
+        if let Output::File(path) = self {
+            let file = std::fs::File::options().create(true).append(true).open(path)?;
+            return Ok(Sink { since: Instant::now(), child: None, pipe: Box::new(file) });
+        }
+        let program = std::env::var_os("SPINDLE_GST").unwrap_or("gst-launch-0.10".into());
+        let form = format!(
+            "audio/x-raw-int,endianness=1234,signed=true,width=16,depth=16,\
+             rate={rate},channels={channels}"
+        );
+        let buffer = format!("buffer-time={}", SINK_BUFFER.as_micros());
+        let mut child = Command::new(program)
+            .args(["-q", "fdsrc", "fd=0", "blocksize=4096", "!"])
+            .args([&form, "!", "mixersink", &buffer])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        shrink_pipe(&pipe);
+        Ok(Sink { since: Instant::now(), child: Some(child), pipe: Box::new(pipe) })
+    }
+}
+
+fn shrink_pipe(pipe: &impl AsRawFd) {
+    unsafe extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    const F_SETPIPE_SZ: i32 = 1031;
+    // SAFETY: the descriptor is open for the whole call and the argument is a plain integer.
+    unsafe { fcntl(pipe.as_raw_fd(), F_SETPIPE_SZ, PIPE_BYTES) };
+}
+
+impl Drop for Sink {
+    fn drop(&mut self) {
+        self.pipe = Box::new(io::sink());
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn listen(path: &Path, output: Output, events: Sender<Sound>) -> io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    thread::Builder::new().name("audio".into()).spawn(move || {
+        for link in listener.incoming().flatten() {
+            let (output, events) = (output.clone(), events.clone());
+            let _ = thread::Builder::new()
+                .name("audio-stream".into())
+                .spawn(move || serve(&link, &output, &events));
+        }
+    })?;
+    Ok(())
+}
+
+fn word(data: &[u8], at: usize) -> u32 {
+    data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn reply(mut link: &UnixStream, kind: u32, value: u32) -> io::Result<()> {
+    let mut message = [0; 8];
+    message[..4].copy_from_slice(&kind.to_le_bytes());
+    message[4..].copy_from_slice(&value.to_le_bytes());
+    link.write_all(&message)
+}
+
+fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::Result<()> {
+    let mut sink: Option<Sink> = None;
+    let mut form = (44_100, 2);
+    let mut failures = 0;
+    let mut quiet_since: Option<Instant> = None;
+    let mut body = Vec::new();
+    loop {
+        // While paused with the sink open, wake up in time to close it.
+        let wait = match (&sink, quiet_since) {
+            (Some(_), Some(since)) => Some(IDLE.saturating_sub(since.elapsed()).max(TICK)),
+            _ => None,
+        };
+        link.set_read_timeout(wait)?;
+        let mut head = [0; 8];
+        match link.read(&mut head[..1]) {
+            Ok(0) => return Ok(()),
+            Ok(_) => {}
+            Err(error) if timed_out(&error) => {
+                sink = None;
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        link.set_read_timeout(None)?;
+        link.read_exact(&mut head[1..])?;
+        let size = word(&head, 4) as usize;
+        if size > MAX_MESSAGE {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        body.resize(size, 0);
+        link.read_exact(&mut body)?;
+        match word(&head, 0) {
+            FORMAT => {
+                form = (word(&body, 0), word(&body, 4));
+                if !(8_000..=192_000).contains(&form.0) || !(1..=2).contains(&form.1) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let queued = PIPE_BYTES as u64 * 1_000_000 / u64::from(form.0 * form.1 * 2);
+                reply(link, LATENCY, SINK_BUFFER.as_micros() as u32 + queued as u32)?;
+            }
+            PCM => {
+                quiet_since = None;
+                while let Err(_error) = play(&mut sink, output, form, &body) {
+                    sink = None;
+                    failures += 1;
+                    if failures >= MAX_FAILURES {
+                        let _ = events.send(Sound::Refused);
+                        failures = 0;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(200));
+                }
+                match &sink {
+                    Some(sink) if sink.since.elapsed() >= LASTING => failures = 0,
+                    Some(_) => {}
+                    // Without this the song would race ahead unheard until it is paused.
+                    None => thread::sleep(length(size, form)),
+                }
+                reply(link, PLAYED, size as u32)?;
+            }
+            CORK => quiet_since = Some(Instant::now()),
+            FLUSH => {}
+            _ => {}
+        }
+    }
+}
+
+fn length(bytes: usize, (rate, channels): (u32, u32)) -> Duration {
+    Duration::from_micros(bytes as u64 * 1_000_000 / u64::from(rate * channels * 2))
+}
+
+const TICK: Duration = Duration::from_millis(50);
+
+fn timed_out(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+fn play(
+    sink: &mut Option<Sink>,
+    output: &Output,
+    form: (u32, u32),
+    sound: &[u8],
+) -> io::Result<()> {
+    if sink.is_none() {
+        *sink = Some(output.open(form.0, form.1)?);
+    }
+    let open = sink.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+    if let Some(child) = &mut open.child
+        && child.try_wait()?.is_some()
+    {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    open.pipe.write_all(sound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("spindle-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn send(mut link: &UnixStream, kind: u32, body: &[u8]) {
+        link.write_all(&kind.to_le_bytes()).unwrap();
+        link.write_all(&(body.len() as u32).to_le_bytes()).unwrap();
+        link.write_all(body).unwrap();
+    }
+
+    fn receive(mut link: &UnixStream) -> (u32, u32) {
+        let mut reply = [0; 8];
+        link.read_exact(&mut reply).unwrap();
+        (word(&reply, 0), word(&reply, 4))
+    }
+
+    fn form() -> Vec<u8> {
+        [44_100u32.to_le_bytes(), 2u32.to_le_bytes()].concat()
+    }
+
+    #[test]
+    fn sound_reaches_the_output_and_is_acknowledged() {
+        let folder = folder("audio");
+        let (events, _received) = mpsc::channel();
+        listen(&folder.join("socket"), Output::File(folder.join("out")), events).unwrap();
+        let link = UnixStream::connect(folder.join("socket")).unwrap();
+        send(&link, FORMAT, &form());
+        assert_eq!(receive(&link), (LATENCY, 392_879));
+        let sound: Vec<u8> = (0..4096).map(|i| i as u8).collect();
+        for _ in 0..3 {
+            send(&link, PCM, &sound);
+            assert_eq!(receive(&link), (PLAYED, 4096));
+        }
+        assert_eq!(std::fs::read(folder.join("out")).unwrap(), sound.repeat(3));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nonsense_closes_the_connection() {
+        let folder = folder("nonsense");
+        let (events, _received) = mpsc::channel();
+        listen(&folder.join("socket"), Output::File(folder.join("out")), events).unwrap();
+        let mut link = UnixStream::connect(folder.join("socket")).unwrap();
+        link.write_all(&[2, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]).unwrap();
+        assert_eq!(link.read(&mut [0; 8]).unwrap_or(0), 0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

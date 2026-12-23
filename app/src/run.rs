@@ -1,0 +1,560 @@
+//! Carries out what `app` decides: threads, processes, the network and the screen.
+
+use crate::app::{App, Effect, Event, Setup};
+use crate::audio::{self, Output};
+use crate::draw::{self, BLACK, Canvas, Fonts, Rect};
+use crate::engine::{self, DEVICE_NAME, Engine, Paths};
+use crate::http::{self, Method, Request};
+use crate::kindle::{self, Changes, Watcher};
+use crate::model::{Action, View};
+use crate::oauth::{Failure, SignIn};
+use crate::report::note;
+use crate::settings::{self, Account, Folder};
+use crate::spotify::Spotify;
+use crate::ui::{self, Screen};
+use crate::x11::{self, Window};
+use crate::{install, jpeg, report};
+use std::ffi::c_void;
+use std::io::{self, Read};
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The Kindle's window manager reads this: an application window without any toolbar.
+const TITLE: &str = "L:A_N:application_PC:N_ID:com.github.otmanesabir.spindle";
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(600);
+const BATTERY_EVERY: Duration = Duration::from_secs(180);
+const FLASH: Duration = Duration::from_millis(120);
+
+enum Message {
+    App(Event),
+    Window(x11::Event),
+    Stop,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A thread that does slow things one after another.
+struct Worker(Sender<Job>);
+
+impl Worker {
+    fn start(name: &str) -> io::Result<Self> {
+        let (jobs, waiting) = channel::<Job>();
+        thread::Builder::new().name(name.into()).spawn(move || {
+            for job in waiting {
+                job();
+            }
+        })?;
+        Ok(Self(jobs))
+    }
+
+    fn run(&self, job: impl FnOnce() + Send + 'static) {
+        let _ = self.0.send(Box::new(job));
+    }
+}
+
+pub struct Places {
+    pub paths: Paths,
+    pub folder: Folder,
+    /// The folder the owner sees when the Kindle is connected to a computer.
+    pub drive: PathBuf,
+}
+
+/// What the threads share.
+struct Shared {
+    places: Places,
+    engine: Mutex<Option<Arc<Engine>>>,
+    spotify: Mutex<Option<Spotify>>,
+    changes: Mutex<Changes>,
+    /// The sign-in page, while one is waiting to be used.
+    sign_in: Mutex<Option<String>>,
+    events: Sender<Message>,
+}
+
+impl Shared {
+    fn send(&self, event: Event) {
+        let _ = self.events.send(Message::App(event));
+    }
+
+    fn engine(&self) -> Option<Arc<Engine>> {
+        self.engine.lock().unwrap().clone()
+    }
+
+    fn with_spotify<T>(
+        &self,
+        job: impl FnOnce(&mut Spotify) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        job(self.spotify.lock().unwrap().as_mut().ok_or(Failure::Expired)?)
+    }
+}
+
+pub fn changes(folder: &Folder) -> Changes {
+    Changes::open(folder.path("changes"))
+}
+
+pub fn run(places: Places) -> io::Result<()> {
+    let (events, received) = channel();
+    stop_on_signals(events.clone())?;
+    let mut changes = changes(&places.folder);
+    changes.undo(|_| true);
+    let output = match std::env::var_os("SPINDLE_SOUND_FILE") {
+        Some(file) => Output::File(file.into()),
+        None => Output::Kindle,
+    };
+    let (silence, silent) = channel();
+    audio::listen(&places.paths.socket, output, silence)?;
+    let (window, mut input) = x11::open(TITLE)?;
+    let shared = Arc::new(Shared {
+        places,
+        engine: Mutex::default(),
+        spotify: Mutex::default(),
+        changes: Mutex::new(changes),
+        sign_in: Mutex::default(),
+        events: events.clone(),
+    });
+    let sender = events.clone();
+    thread::spawn(move || {
+        while let Ok(event) = input.next() {
+            if sender.send(Message::Window(event)).is_err() {
+                return;
+            }
+        }
+        let _ = sender.send(Message::Stop);
+    });
+    let sound = shared.clone();
+    thread::spawn(move || silent.iter().for_each(|_| sound.send(Event::NoSound)));
+    let watcher = Watcher::start(&events, |event| Message::App(Event::Kindle(event)));
+
+    let mut runner = Runner {
+        app: App::new(),
+        screen: None,
+        artwork: None,
+        pressed: None,
+        visible: true,
+        fonts: Fonts::new(),
+        device: Worker::start("device")?,
+        library: Worker::start("library")?,
+        pictures: Worker::start("pictures")?,
+        checked: None,
+        window,
+        shared: shared.clone(),
+    };
+    runner.begin();
+    let result = runner.work(&received);
+    drop(watcher);
+    if let Some(engine) = shared.engine.lock().unwrap().take() {
+        engine.stop();
+    }
+    shared.changes.lock().unwrap().undo(|_| true);
+    let _ = std::fs::remove_file(&shared.places.paths.socket);
+    note("stopped");
+    result
+}
+
+struct Runner {
+    app: App,
+    window: Window,
+    screen: Option<Screen>,
+    /// The artwork on screen, to notice when a new song needs a clean redraw.
+    artwork: Option<usize>,
+    pressed: Option<(Rect, Action)>,
+    visible: bool,
+    fonts: Fonts,
+    device: Worker,
+    library: Worker,
+    pictures: Worker,
+    checked: Option<Instant>,
+    shared: Arc<Shared>,
+}
+
+impl Runner {
+    fn begin(&mut self) {
+        let shared = self.shared.clone();
+        self.device.run(move || {
+            if let Err(error) = shared.changes.lock().unwrap().switch_bluetooth_on() {
+                note(&format!("could not switch Bluetooth on: {error}"));
+            }
+            if let Some(connected) = kindle::headphones() {
+                shared.send(Event::Kindle(kindle::Event::Headphones(connected)));
+            }
+        });
+        self.perform(vec![Effect::SetUp]);
+    }
+
+    fn work(&mut self, received: &Receiver<Message>) -> io::Result<()> {
+        loop {
+            self.draw()?;
+            let wait = self.app.next_tick(Instant::now());
+            let first = match wait.map(|wait| received.recv_timeout(wait)) {
+                None => received.recv().map_err(io::Error::other)?,
+                Some(Ok(message)) => message,
+                Some(Err(RecvTimeoutError::Timeout)) => {
+                    self.check_device();
+                    let effects = self.app.tick(Instant::now());
+                    self.perform(effects);
+                    continue;
+                }
+                Some(Err(error)) => return Err(io::Error::other(error)),
+            };
+            for message in std::iter::once(first).chain(received.try_iter()) {
+                if !self.take(message) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Returns false when it is time to stop.
+    fn take(&mut self, message: Message) -> bool {
+        let now = Instant::now();
+        let effects = match message {
+            Message::Stop | Message::Window(x11::Event::Close) => return false,
+            Message::App(event) => self.app.handle(event, now),
+            Message::Window(x11::Event::Resize(width, height)) => {
+                (self.window.width, self.window.height) = (width, height);
+                Vec::new()
+            }
+            Message::Window(x11::Event::Redraw) => {
+                self.screen = None;
+                Vec::new()
+            }
+            Message::Window(x11::Event::Visible(visible)) => {
+                self.visible = visible;
+                Vec::new()
+            }
+            Message::Window(x11::Event::Press(x, y)) => {
+                self.press(x, y);
+                Vec::new()
+            }
+            Message::Window(x11::Event::Release(x, y)) => match self.pressed.take() {
+                Some((area, action)) => {
+                    self.highlight(&action, area);
+                    if !area.contains(x, y) {
+                        return true;
+                    }
+                    self.app.act(action, now)
+                }
+                None => Vec::new(),
+            },
+        };
+        self.perform(effects)
+    }
+
+    fn press(&mut self, x: i32, y: i32) {
+        let hit = self.screen.as_ref().and_then(|screen| screen.hit(x, y));
+        if let Some((area, action)) = hit.map(|target| (target.area, target.action.clone())) {
+            self.highlight(&action, area);
+            self.pressed = Some((area, action));
+        }
+    }
+
+    /// Inverts what is being touched at once, before anything slower happens.
+    fn highlight(&mut self, action: &Action, area: Rect) {
+        if let Some(screen) = &mut self.screen
+            && !matches!(action, Action::Seek(_))
+        {
+            screen.canvas.invert(area);
+            let _ = self.window.show(&screen.canvas, area);
+        }
+    }
+
+    fn draw(&mut self) -> io::Result<()> {
+        if !self.visible || self.pressed.is_some() {
+            return Ok(());
+        }
+        let (width, height) = (self.window.width, self.window.height);
+        let next = ui::draw(&self.app.model, &mut self.fonts, width, height, Instant::now());
+        let artwork = match &self.app.model.view {
+            View::Playing => self.app.model.player.artwork.as_ref().map(|art| art.pixels.as_ptr()),
+            _ => None,
+        };
+        let artwork = artwork.map(|pixels| pixels as usize);
+        let whole = draw::rect(0, 0, width, height);
+        let areas = match &self.screen {
+            // A black frame first clears the traces e-ink keeps of the previous picture.
+            Some(_) if artwork.is_some() && artwork != self.artwork => {
+                let mut black = Canvas::new(width, height);
+                black.fill(whole, BLACK);
+                self.window.show(&black, whole)?;
+                thread::sleep(FLASH);
+                vec![whole]
+            }
+            Some(before) => next.canvas.changes(&before.canvas),
+            None => vec![whole],
+        };
+        for area in areas {
+            self.window.show(&next.canvas, area)?;
+        }
+        if artwork.is_some() {
+            self.artwork = artwork;
+        }
+        self.screen = Some(next);
+        Ok(())
+    }
+
+    fn check_device(&mut self) {
+        let battery = self.checked.is_none_or(|at| at.elapsed() >= BATTERY_EVERY);
+        if battery {
+            self.checked = Some(Instant::now());
+        }
+        let shared = self.shared.clone();
+        self.device.run(move || {
+            shared.send(Event::Online(kindle::online()));
+            if battery && let Some((level, charging)) = kindle::battery() {
+                shared.send(Event::Battery { level, charging });
+            }
+        });
+    }
+
+    /// Returns false when it is time to stop.
+    fn perform(&mut self, effects: Vec<Effect>) -> bool {
+        for effect in effects {
+            let shared = self.shared.clone();
+            let send = |command: fn(&Engine) -> bool| {
+                if !shared.engine().is_some_and(|engine| command(&engine)) {
+                    note("the player did not take a command");
+                }
+            };
+            match effect {
+                Effect::Quit => return false,
+                Effect::Resume => send(Engine::resume),
+                Effect::Pause => send(Engine::pause),
+                Effect::Next => send(Engine::next),
+                Effect::Previous => send(Engine::previous),
+                Effect::Activate => send(Engine::activate),
+                Effect::Seek(to) => {
+                    shared.engine().map(|engine| engine.seek(to));
+                }
+                Effect::Volume(percent) => {
+                    shared.engine().map(|engine| engine.volume(percent));
+                }
+                Effect::Shuffle(on) => {
+                    shared.engine().map(|engine| engine.shuffle(on));
+                }
+                Effect::ComeForward => {
+                    let _ = self.window.raise();
+                }
+                Effect::StayAwake => self.device.run(kindle::stay_awake),
+                Effect::Pairing(open) => self.device.run(move || doors(&shared, open)),
+                Effect::Play { collection, track } => {
+                    self.library.run(move || play(&shared, &collection, track.as_deref()));
+                }
+                Effect::LoadShelf(shelf) => self.library.run(move || {
+                    let found = shared.with_spotify(|spotify| spotify.shelf(shelf));
+                    shared.send(Event::Shelf(shelf, found));
+                }),
+                Effect::LoadTracks(collection) => self.library.run(move || {
+                    let found = shared.with_spotify(|spotify| spotify.tracks(&collection));
+                    shared.send(Event::Tracks(collection.uri, found));
+                }),
+                Effect::FindActiveDevice => self.library.run(move || {
+                    let name = shared.with_spotify(Spotify::active_device).ok().flatten();
+                    shared.send(Event::ActiveDevice(name));
+                }),
+                Effect::LoadArtwork(url) => {
+                    let side = ui::artwork_side(self.window.width, self.window.height);
+                    self.pictures.run(move || {
+                        let picture = picture(&url).map(|image| draw::artwork(&image, side));
+                        shared.send(Event::Artwork(url, picture));
+                    });
+                }
+                Effect::SetUp => self.library.run(move || shared.send(set_up(&shared, false))),
+                Effect::Update => self.library.run(move || shared.send(set_up(&shared, true))),
+                Effect::SignIn => {
+                    thread::spawn(move || sign_in(&shared));
+                }
+                Effect::SaveReport => self.device.run(move || {
+                    let places = &shared.places;
+                    let saved = report::save(&places.drive, &places.paths).is_ok();
+                    shared.send(Event::ReportSaved(saved));
+                }),
+            }
+        }
+        true
+    }
+}
+
+fn doors(shared: &Shared, open: bool) {
+    let mut changes = shared.changes.lock().unwrap();
+    if !open {
+        if !changes.close_doors() {
+            note("a pairing port could not be closed yet");
+        }
+        return;
+    }
+    let port = shared.engine().and_then(|engine| engine.process()).and_then(kindle::public_port);
+    let result = match port {
+        Some(port) => changes.open_doors(port),
+        None => Err(io::Error::other("the player has no pairing port")),
+    };
+    if let Err(error) = result {
+        note(&format!("pairing: {error}"));
+    }
+}
+
+fn play(shared: &Shared, collection: &str, track: Option<&str>) {
+    let Some(engine) = shared.engine() else { return };
+    let Some(track) = track else {
+        engine.play(collection);
+        return;
+    };
+    let started = shared.with_spotify(|spotify| spotify.play(DEVICE_NAME, collection, track));
+    if let Ok(false) = started {
+        engine.play(track);
+    }
+    shared.send(Event::Started(started.map(|_| ())));
+}
+
+/// Pictures come only from Spotify's own servers.
+fn picture(url: &str) -> Option<jpeg::Image> {
+    let host = url.strip_prefix("https://")?.split('/').next()?;
+    if !["scdn.co", "spotifycdn.com"].iter().any(|own| {
+        host.strip_suffix(own).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    }) {
+        return None;
+    }
+    let reply = http::send(&Request { method: Method::Get, url, token: None, body: None }).ok()?;
+    jpeg::decode(&reply.body).filter(|_| reply.status == 200)
+}
+
+/// Does whatever is still missing and starts the engine. Safe to run again at any time.
+fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
+    if let Some(engine) = shared.engine.lock().unwrap().take() {
+        engine.stop();
+    }
+    let next = prepare(shared, update).unwrap_or_else(|error| {
+        note(&format!("setup: {:?}", error.kind()));
+        Some(Setup::Failed(error.to_string()))
+    });
+    if let Some(next) = next {
+        return Event::Setup(next);
+    }
+    let (events, received) = channel();
+    match Engine::start(shared.places.paths.clone(), events) {
+        Ok(engine) => *shared.engine.lock().unwrap() = Some(engine),
+        Err(error) => return Event::Setup(Setup::Failed(error.to_string())),
+    }
+    let forward = shared.clone();
+    thread::spawn(move || {
+        for event in received {
+            match &event {
+                engine::Event::Account { paired, active } => {
+                    note(&format!("player ready, paired {paired}, active {active}"));
+                }
+                engine::Event::Playback(playback) => note(&format!("{playback:?}")),
+                engine::Event::Expired | engine::Event::Broken => note(&format!("{event:?}")),
+                _ => {}
+            }
+            forward.send(Event::Engine(event));
+        }
+    });
+    Event::Setup(Setup::Starting)
+}
+
+fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
+    let Places { paths, folder, drive } = &shared.places;
+    let file = drive.join("setup.txt");
+    let setup = settings::read_setup(&file);
+    let mut account = folder.account().unwrap_or_default();
+    if let Some(client) = &setup.client
+        && *client != account.client
+    {
+        account = Account { client: client.clone(), refresh: None };
+        folder.save(&account)?;
+    }
+    let stored = folder.path("key-stored");
+    if account.client.is_empty() || (setup.key.is_none() && !stored.exists()) {
+        return Ok(Some(Setup::Keys));
+    }
+    if update || paths.version().is_none() {
+        shared.send(Event::Setup(Setup::Download));
+        install::fetch(paths)?;
+        note("player downloaded");
+    }
+    if let Some(key) = &setup.key {
+        std::fs::create_dir_all(&paths.data)?;
+        if !paths.store_key(key)? {
+            return Err(io::Error::other(
+                "Spotify’s player didn’t accept the key in setup.txt. Copy it again.",
+            ));
+        }
+        std::fs::write(&stored, "")?;
+        settings::clear_setup(&file)?;
+    }
+    *shared.spotify.lock().unwrap() = Some(Spotify::new(folder.clone(), account));
+    Ok(None)
+}
+
+fn sign_in(shared: &Shared) {
+    if let Some(url) = &*shared.sign_in.lock().unwrap() {
+        kindle::open_browser(url);
+        return;
+    }
+    let Some(account) = shared.places.folder.account() else { return };
+    let result = SignIn::start(&account.client)
+        .map_err(|error| Failure::Network(error.to_string()))
+        .and_then(|page| {
+            let url = page.url();
+            *shared.sign_in.lock().unwrap() = Some(url.clone());
+            if !kindle::open_browser(&url) {
+                return Err(Failure::Network("The Kindle browser didn’t open.".into()));
+            }
+            page.wait(SIGN_IN_LIMIT)
+        });
+    shared.sign_in.lock().unwrap().take();
+    let result = result.and_then(|tokens| {
+        let mut spotify = Spotify::new(shared.places.folder.clone(), account);
+        spotify.signed_in(tokens).map_err(|error| Failure::Network(error.to_string()))?;
+        *shared.spotify.lock().unwrap() = Some(spotify);
+        Ok(())
+    });
+    note(if result.is_ok() { "signed in" } else { "sign-in failed" });
+    shared.send(Event::SignedIn(result));
+}
+
+/// Turns a request to end into a message, so everything is put back first.
+///
+/// This uses a handler because programs Spindle starts would inherit blocked signals, and the
+/// engine would then ignore being told to stop.
+fn stop_on_signals(events: Sender<Message>) -> io::Result<()> {
+    static WAKE: AtomicI32 = AtomicI32::new(-1);
+    unsafe extern "C" {
+        fn signal(number: i32, handler: extern "C" fn(i32)) -> usize;
+        fn write(file: i32, data: *const c_void, length: usize) -> isize;
+    }
+    extern "C" fn wake(_: i32) {
+        // SAFETY: write is async-signal-safe and the byte is static.
+        unsafe { write(WAKE.load(Relaxed), b"x".as_ptr().cast(), 1) };
+    }
+    const HANGUP: i32 = 1;
+    const INTERRUPT: i32 = 2;
+    const TERMINATE: i32 = 15;
+    let (mut woken, waker) = UnixStream::pair()?;
+    WAKE.store(waker.into_raw_fd(), Relaxed);
+    for number in [HANGUP, INTERRUPT, TERMINATE] {
+        // SAFETY: the handler only does what a signal handler may do.
+        unsafe { signal(number, wake) };
+    }
+    thread::Builder::new().name("signals".into()).spawn(move || {
+        let _ = woken.read(&mut [0]);
+        let _ = events.send(Message::Stop);
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_from_other_servers_are_refused() {
+        for url in ["https://evil.example/a", "https://notscdn.co/a", "http://i.scdn.co/a"] {
+            assert!(picture(url).is_none());
+        }
+    }
+}

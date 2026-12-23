@@ -8,12 +8,14 @@ use std::time::Duration;
 const EXPOSE: u8 = 12;
 const BUTTON_PRESS: u8 = 4;
 const BUTTON_RELEASE: u8 = 5;
+const VISIBILITY: u8 = 15;
 const CONFIGURE: u8 = 22;
 const CLIENT_MESSAGE: u8 = 33;
 
 const PRESS_MASK: u32 = 1 << 2;
 const RELEASE_MASK: u32 = 1 << 3;
 const EXPOSE_MASK: u32 = 1 << 15;
+const VISIBILITY_MASK: u32 = 1 << 16;
 const STRUCTURE_MASK: u32 = 1 << 17;
 
 const ATOM_ATOM: u32 = 4;
@@ -29,6 +31,8 @@ pub enum Event {
     Release(i32, i32),
     Resize(i32, i32),
     Redraw,
+    /// Whether any part of the window can be seen.
+    Visible(bool),
     Close,
 }
 
@@ -132,7 +136,7 @@ pub fn open(title: &str) -> io::Result<(Window, Events)> {
         .short(1)
         .long(0)
         .long(1 << 11)
-        .long(PRESS_MASK | RELEASE_MASK | EXPOSE_MASK | STRUCTURE_MASK)
+        .long(PRESS_MASK | RELEASE_MASK | EXPOSE_MASK | VISIBILITY_MASK | STRUCTURE_MASK)
         .send(&stream)?;
     let mut atom = |name: &str| -> io::Result<u32> {
         Message::new(16, 0)
@@ -175,6 +179,12 @@ pub fn open(title: &str) -> io::Result<(Window, Events)> {
 }
 
 impl Window {
+    /// Brings the window back in front of the browser.
+    pub fn raise(&self) -> io::Result<()> {
+        Message::new(10, 0).long(self.window).send(&self.stream)?;
+        Message::new(8, 0).long(self.window).send(&self.stream)
+    }
+
     pub fn show(&self, canvas: &Canvas, area: Rect) -> io::Result<()> {
         let line = (area.w as usize * self.bytes).next_multiple_of(4);
         if area.w <= 0 || area.h <= 0 {
@@ -222,6 +232,7 @@ impl Events {
                 BUTTON_PRESS if event[1] == 1 => return Ok(Event::Press(at(24), at(26))),
                 BUTTON_RELEASE if event[1] == 1 => return Ok(Event::Release(at(24), at(26))),
                 EXPOSE if short(&event, 16) == 0 => return Ok(Event::Redraw),
+                VISIBILITY => return Ok(Event::Visible(event[8] != 2)),
                 CONFIGURE => return Ok(Event::Resize(at(20), at(22))),
                 CLIENT_MESSAGE if long(&event, 12) == self.delete => return Ok(Event::Close),
                 _ => {}

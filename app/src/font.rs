@@ -18,8 +18,6 @@ pub struct Font {
     glyphs: u16,
     metrics: u16,
     units: f32,
-    pub ascent: f32,
-    pub descent: f32,
 }
 
 enum Cmap {
@@ -75,8 +73,6 @@ impl Font {
             glyphs: u16_at(&data, maxp + 4),
             metrics: u16_at(&data, hhea + 34).max(1),
             units,
-            ascent: f32::from(i16_at(&data, hhea + 4)) / units,
-            descent: f32::from(-i16_at(&data, hhea + 6)) / units,
             data,
         })
     }

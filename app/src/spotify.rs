@@ -1,0 +1,229 @@
+//! The parts of Spotify's Web API that Spindle shows: playlists, albums and recent music.
+
+use crate::http::{self, Method, Request, encode};
+use crate::json::Json;
+use crate::model::{Collection, Shelf, Track};
+use crate::oauth::{self, Failure, Tokens};
+use crate::settings::{Account, Folder};
+use std::time::{Duration, Instant};
+
+const API: &str = "https://api.spotify.com/v1";
+const MAX_COLLECTIONS: usize = 400;
+const MAX_TRACKS: usize = 1000;
+const LONGEST_WAIT: u64 = 10;
+
+pub struct Spotify {
+    folder: Folder,
+    account: Account,
+    access: Option<(String, Instant)>,
+}
+
+fn unexpected(status: u16) -> Failure {
+    Failure::Network(match status {
+        403 => "Spotify does not allow this for your account.".into(),
+        404 => "Spotify could not find this.".into(),
+        429 => "Spotify asks Spindle to slow down. Try again in a minute.".into(),
+        _ => format!("Spotify answered with error {status}."),
+    })
+}
+
+impl Spotify {
+    pub fn new(folder: Folder, account: Account) -> Self {
+        Self { folder, account, access: None }
+    }
+
+    pub fn signed_in(&mut self, tokens: Tokens) -> std::io::Result<()> {
+        self.keep(tokens)
+    }
+
+    fn keep(&mut self, tokens: Tokens) -> std::io::Result<()> {
+        let margin = Duration::from_secs(60);
+        let until = Instant::now() + tokens.lifetime.saturating_sub(margin);
+        self.access = Some((tokens.access, until));
+        if tokens.refresh.is_some() && tokens.refresh != self.account.refresh {
+            self.account.refresh = tokens.refresh;
+            self.folder.save(&self.account)?;
+        }
+        Ok(())
+    }
+
+    fn token(&mut self) -> Result<String, Failure> {
+        if let Some((token, until)) = &self.access
+            && Instant::now() < *until
+        {
+            return Ok(token.clone());
+        }
+        let refresh = self.account.refresh.as_deref().ok_or(Failure::Expired)?;
+        let tokens = oauth::refresh(&self.account.client, refresh)?;
+        let access = tokens.access.clone();
+        self.keep(tokens).map_err(|error| Failure::Network(error.to_string()))?;
+        Ok(access)
+    }
+
+    fn call(&mut self, method: Method, path: &str, body: Option<&str>) -> Result<Json, Failure> {
+        let mut renewed = false;
+        let mut waited = false;
+        loop {
+            let token = self.token()?;
+            let reply = http::send(&Request {
+                method,
+                url: &format!("{API}{path}"),
+                token: Some(&token),
+                body: body.map(|body| ("application/json", body)),
+            })
+            .map_err(|_| Failure::Network("Spindle can’t reach Spotify.".into()))?;
+            match (reply.status, reply.retry_after) {
+                (200..=299, _) => {
+                    let text = String::from_utf8(reply.body).unwrap_or_default();
+                    return Ok(Json::parse(&text).unwrap_or(Json::Null));
+                }
+                (401, _) if !renewed => {
+                    renewed = true;
+                    self.access = None;
+                }
+                (401, _) => return Err(Failure::Expired),
+                (429, Some(wait)) if !waited && wait <= LONGEST_WAIT => {
+                    waited = true;
+                    std::thread::sleep(Duration::from_secs(wait));
+                }
+                (status, _) => return Err(unexpected(status)),
+            }
+        }
+    }
+
+    /// Collects every page of a list, up to `most` entries.
+    fn all<T>(
+        &mut self,
+        path: &str,
+        size: usize,
+        most: usize,
+        read: impl Fn(&Json) -> Option<T>,
+    ) -> Result<Vec<T>, Failure> {
+        let mut out = Vec::new();
+        for offset in (0..most).step_by(size) {
+            let page =
+                self.call(Method::Get, &format!("{path}?limit={size}&offset={offset}"), None)?;
+            out.extend(page.at("items").list().iter().filter_map(&read));
+            if page.at("next").text().is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn shelf(&mut self, shelf: Shelf) -> Result<Vec<Collection>, Failure> {
+        match shelf {
+            Shelf::Playlists => self.all("/me/playlists", 50, MAX_COLLECTIONS, playlist),
+            Shelf::Albums => {
+                self.all("/me/albums", 50, MAX_COLLECTIONS, |entry| album(entry.at("album")))
+            }
+            Shelf::Recent => {
+                let page = self.call(Method::Get, "/me/player/recently-played?limit=50", None)?;
+                let mut albums: Vec<Collection> = Vec::new();
+                for found in page.at("items").list() {
+                    if let Some(found) = album(found.at("track.album"))
+                        && !albums.iter().any(|album| album.uri == found.uri)
+                    {
+                        albums.push(found);
+                    }
+                }
+                Ok(albums)
+            }
+        }
+    }
+
+    pub fn tracks(&mut self, collection: &Collection) -> Result<Vec<Track>, Failure> {
+        let mut parts = collection.uri.split(':').skip(1);
+        let (kind, id) = (parts.next().unwrap_or(""), encode(parts.next().unwrap_or("")));
+        match kind {
+            "playlist" => self.all(&format!("/playlists/{id}/items"), 50, MAX_TRACKS, entry),
+            "album" => self.all(&format!("/albums/{id}/tracks"), 50, MAX_TRACKS, track),
+            _ => Err(unexpected(404)),
+        }
+    }
+
+    pub fn active_device(&mut self) -> Result<Option<String>, Failure> {
+        let devices = self.call(Method::Get, "/me/player/devices", None)?;
+        let active = devices.at("devices").list().iter().find(|d| d.at("is_active").is_true());
+        Ok(active.map(|device| device.at("name").string()))
+    }
+
+    /// Starts a collection at one of its songs. Returns false when Spotify does not list the device.
+    pub fn play(&mut self, device: &str, collection: &str, track: &str) -> Result<bool, Failure> {
+        let devices = self.call(Method::Get, "/me/player/devices", None)?;
+        let found =
+            devices.at("devices").list().iter().find(|d| d.at("name").text() == Some(device));
+        let Some(id) = found.and_then(|found| found.at("id").text()) else { return Ok(false) };
+        let body = Json::object([
+            ("context_uri", collection.into()),
+            ("offset", Json::object([("uri", track.into())])),
+        ]);
+        let path = format!("/me/player/play?device_id={}", encode(id));
+        self.call(Method::Put, &path, Some(&body.to_string()))?;
+        Ok(true)
+    }
+}
+
+fn count(total: u64) -> String {
+    match total {
+        1 => "1 song".into(),
+        total => format!("{total} songs"),
+    }
+}
+
+fn names(artists: &Json) -> String {
+    let names: Vec<_> =
+        artists.list().iter().filter_map(|artist| artist.at("name").text()).collect();
+    names.join(", ")
+}
+
+fn playlist(json: &Json) -> Option<Collection> {
+    let total = json.at("items.total").count().or(json.at("tracks.total").count());
+    Some(Collection {
+        uri: json.at("uri").text()?.to_owned(),
+        title: json.at("name").string(),
+        detail: total.map(count).unwrap_or_default(),
+    })
+}
+
+fn album(json: &Json) -> Option<Collection> {
+    Some(Collection {
+        uri: json.at("uri").text()?.to_owned(),
+        title: json.at("name").string(),
+        detail: names(json.at("artists")),
+    })
+}
+
+/// Playlist entries were renamed from `track` to `item`; removed songs are null in both.
+fn entry(json: &Json) -> Option<Track> {
+    track(json.at("item")).or_else(|| track(json.at("track")))
+}
+
+fn track(json: &Json) -> Option<Track> {
+    Some(Track {
+        uri: json.at("uri").text()?.to_owned(),
+        title: json.at("name").string(),
+        artist: names(json.at("artists")),
+        length: Duration::from_millis(json.at("duration_ms").count().unwrap_or(0)),
+        artwork: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_old_and_new_playlist_shapes() {
+        let new = Json::parse(r#"{"uri":"spotify:playlist:1","name":"A","items":{"total":1}}"#);
+        let old = Json::parse(r#"{"uri":"spotify:playlist:2","name":"B","tracks":{"total":9}}"#);
+        assert_eq!(playlist(&new.unwrap()).unwrap().detail, "1 song");
+        assert_eq!(playlist(&old.unwrap()).unwrap().detail, "9 songs");
+        let song = r#"{"uri":"spotify:track:3","name":"C","duration_ms":1500,"artists":[{"name":"D"},{"name":"E"}]}"#;
+        for key in ["item", "track"] {
+            let found = entry(&Json::parse(&format!("{{\"{key}\":{song}}}")).unwrap()).unwrap();
+            assert_eq!((found.artist.as_str(), found.length.as_millis()), ("D, E", 1500));
+        }
+        assert_eq!(entry(&Json::parse(r#"{"item":null,"track":null}"#).unwrap()), None);
+    }
+}

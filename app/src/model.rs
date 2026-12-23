@@ -116,6 +116,8 @@ pub enum Action {
     Show(View),
     Play { collection: Collection, track: Option<String> },
     Retry,
+    SignIn,
+    SaveReport,
     Quit,
 }
 

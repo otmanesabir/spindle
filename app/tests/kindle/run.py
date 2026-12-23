@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Runs Spindle on a stand-in Kindle and checks what it promises to do when things go wrong.
+
+usage: run.py <spindle program> [scenario...]
+"""
+
+import base64
+import concurrent.futures
+import hashlib
+import http.server
+import json
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.parse
+import urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+PROGRAM = pathlib.Path(sys.argv[1]).resolve()
+SIZE = (1236, 1648)
+TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10"]
+PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
+
+
+class Spotify(http.server.BaseHTTPRequestHandler):
+    """Answers for every Spotify address."""
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body=b"", headers=()):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def handle_any(self):
+        kindle = self.server.kindle
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        host, path = self.headers["Host"], urllib.parse.urlsplit(self.path)
+        kindle.requests.append((self.command, host, self.path, body))
+        if kindle.api_status != 200 and host == "api.spotify.com":
+            return self.reply(kindle.api_status)
+        if host == "accounts.spotify.com":
+            form = dict(urllib.parse.parse_qsl(body))
+            if form["grant_type"] == "authorization_code":
+                digest = hashlib.sha256(form["code_verifier"].encode()).digest()
+                proof = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+                if (form["code"], proof) != ("good-code", kindle.challenge):
+                    return self.reply(400, {"error": "invalid_grant"})
+            elif form["refresh_token"] != "refresh-1":
+                return self.reply(400, {"error": "invalid_grant"})
+            return self.reply(200, {
+                "access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3600,
+            })
+        if host == "soloist-builds.spotifycdn.com":
+            return self.reply(200, kindle.archive)
+        if host != "api.spotify.com" or self.headers["Authorization"] != "Bearer access-1":
+            return self.reply(401)
+        if path.path == "/v1/me/playlists":
+            names = ["Morning pages", "Reading", "Long drive", "Piano"]
+            return self.reply(200, {"next": None, "items": [
+                {"uri": f"spotify:playlist:{i}", "name": name, "items": {"total": 12 + i}}
+                for i, name in enumerate(names)
+            ]})
+        if path.path.startswith("/v1/playlists/"):
+            return self.reply(200, {"next": None, "items": [
+                {"item": {
+                    "uri": f"spotify:track:{i}", "name": f"Song {i}", "duration_ms": 200000,
+                    "artists": [{"name": "Marlow"}],
+                }} for i in range(9)
+            ]})
+        if path.path == "/v1/me/player/devices":
+            return self.reply(200, {"devices": kindle.devices})
+        if path.path == "/v1/me/player/play":
+            return self.reply(204)
+        self.reply(404)
+
+    do_GET = do_POST = do_PUT = handle_any
+
+
+class Kindle:
+    def __init__(self, signed_in=True, **files):
+        read, write = os.pipe()
+        screen = f"{SIZE[0]}x{SIZE[1]}x8"
+        self.screen = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(write), "-screen", "0", screen, "-cc", "0",
+             "-nolisten", "tcp"], pass_fds=[write], stderr=subprocess.DEVNULL,
+        )
+        os.close(write)
+        with os.fdopen(read) as number:
+            self.display = ":" + number.readline().strip()
+        self.root = pathlib.Path(tempfile.mkdtemp(prefix="spindle-"))
+        self.state, self.home, self.drive = (self.root / n for n in ("state", "home", "drive"))
+        self.player, bin_folder = self.home / "player", self.root / "bin"
+        for folder in (self.state, self.home, self.drive, self.player, bin_folder):
+            folder.mkdir(exist_ok=True)
+        self.home.chmod(0o700)
+        for tool in TOOLS:
+            (bin_folder / tool).symlink_to(HERE / "device.py")
+        shutil.copy(HERE / "soloist.py", self.player / "soloist")
+        defaults = {
+            "BTstate": "1", "audioOutputConnected": "1", "battLevel": "80", "isCharging": "0",
+        }
+        for name, value in {**defaults, **files}.items():
+            self.set(name, value)
+        if signed_in:
+            self.save_account("refresh-1")
+            (self.home / "key-stored").touch()
+        self.requests, self.devices, self.api_status = [], [], 200
+        self.archive, self.challenge, self.process = b"", None, None
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
+        self.server.kindle = self
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.environment = {
+            **os.environ, "PATH": f"{bin_folder}:{os.environ['PATH']}", "DISPLAY": self.display,
+            "FAKE_KINDLE": str(self.state), "SPINDLE_HOME": str(self.home),
+            "SPINDLE_DRIVE": str(self.drive), "SPINDLE_PROGRAM": str(self.player),
+            "SPINDLE_TEST_SERVER": f"127.0.0.1:{self.server.server_port}",
+        }
+
+    def save_account(self, refresh):
+        account = {"client": "client-1", "refresh": refresh}
+        (self.home / "account.json").write_text(json.dumps(account))
+
+    def set(self, name, value=""):
+        (self.state / name).write_text(value)
+
+    def event(self, name):
+        with open(self.state / f"event-{name}", "a") as events:
+            events.write("1\n")
+
+    def push(self, **message):
+        with open(self.state / "push", "a") as pushes:
+            pushes.write(json.dumps(message) + "\n")
+
+    def headphones(self, connected):
+        self.set("audioOutputConnected", "1" if connected else "0")
+        self.event("audioOutputChanged")
+
+    def lines(self, name):
+        path = self.state / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    def commands(self):
+        return [json.loads(line)["command"] for line in self.lines("commands")]
+
+    def sound(self):
+        path = self.state / "sound"
+        return path.stat().st_size if path.exists() else 0
+
+    def start(self):
+        self.process = subprocess.Popen(
+            [PROGRAM], env=self.environment, stderr=open(self.root / "errors", "a")
+        )
+        return self
+
+    def tap(self, place):
+        x, y = place
+        subprocess.run(
+            ["xdotool", "mousemove", str(x), str(y), "click", "1"],
+            env=self.environment, check=True,
+        )
+
+    def picture(self, left=0, top=0, width=SIZE[0], height=SIZE[1]):
+        """Part of the screen as grey values."""
+        dump = subprocess.run(
+            ["xwd", "-silent", "-root", "-display", self.display], capture_output=True, check=True
+        ).stdout
+        field = lambda index: int.from_bytes(dump[index * 4:index * 4 + 4], "big")
+        assert (field(4), field(5), field(11)) == (*SIZE, 8), "an unexpected screen format"
+        start, line = field(0) + field(19) * 12, field(12)
+        rows = (start + y * line + left for y in range(top, top + height))
+        return b"".join(dump[row:row + width] for row in rows)
+
+    def press_button(self):
+        """Presses the black button of a message, wherever the text above has pushed it."""
+        def find():
+            strip = self.picture(95, 500, 60, 1100)
+            rows = [strip[at:at + 60] for at in range(0, len(strip), 60)]
+            return next((500 + y for y, row in enumerate(rows) if not any(row)), None)
+
+        self.tap((200, wait(find, "a button") + 60))
+
+    def screenshot(self, name):
+        folder = pathlib.Path("target/screens")
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.gray").write_bytes(self.picture())
+        subprocess.run(
+            ["magick", "-size", "1236x1648", "-depth", "8", f"gray:{folder}/{name}.gray",
+             str(folder / f"{name}.png")], check=True,
+        )
+        (folder / f"{name}.gray").unlink()
+
+    def stop(self, how=signal.SIGTERM):
+        self.process.send_signal(how)
+        return self.process.wait(10)
+
+    def restore(self):
+        return subprocess.run([PROGRAM, "restore"], env=self.environment).returncode
+
+    def close(self):
+        if self.process and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+        for pid in self.lines("starts"):
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.server.shutdown()
+        self.screen.terminate()
+        self.screen.wait()
+
+
+def wait(condition, what, limit=10.0):
+    end = time.time() + limit
+    while time.time() < end:
+        if result := condition():
+            return result
+        time.sleep(0.02)
+    raise AssertionError(f"never happened: {what}")
+
+
+def alive(pid):
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def playing(kindle):
+    """Starts Spindle and plays from the now-playing screen."""
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
+    kindle.push(type="playback_state", is_active=True, status="paused", volume=30, item={
+        "uri": "spotify:track:0", "decorations": {
+            "identity": {"name": "Paper Lanterns"}, "playback": {"duration_ms": 214000},
+            "creators": [{"entity": {"decorations": {"identity": {"name": "Marlow"}}}}]},
+    }, position={"position_ms": 0, "timestamp_ms": 0, "speed": 0.0})
+    time.sleep(0.4)
+    kindle.tap((300, 1560))
+    time.sleep(0.3)
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > 100_000, "sound")
+    return kindle
+
+
+def steady(read, seconds=1.0):
+    """Whether a value stays the same."""
+    before = read()
+    time.sleep(seconds)
+    return read() == before
+
+
+def silent(kindle):
+    """A pause is heard only after what is already queued has played."""
+    wait(lambda: steady(kindle.sound, 0.4), "silence")
+
+
+# Scenarios
+
+
+def library_to_music(kindle):
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
+    time.sleep(0.3)
+    kindle.screenshot("live-library")
+    kindle.tap((600, 480))
+    wait(lambda: any("/v1/playlists/" in r[2] for r in kindle.requests), "track request")
+    time.sleep(0.3)
+    kindle.screenshot("live-tracks")
+    kindle.devices = [{"id": "abc", "name": "Spindle", "is_active": True}]
+    kindle.tap((600, 570))
+    asked = wait(lambda: [r for r in kindle.requests if "/player/play" in r[2]], "play request")[0]
+    assert asked[0] == "PUT" and "device_id=abc" in asked[2], asked
+    body = json.loads(asked[3])
+    assert body["context_uri"].startswith("spotify:playlist:"), body
+    assert body["offset"]["uri"].startswith("spotify:track:"), body
+
+
+def buttons_reach_the_player(kindle):
+    playing(kindle)
+    kindle.tap(NEXT)
+    kindle.tap(LOUDER)
+    wait(lambda: kindle.commands()[-2:] == ["skip_next", "set_volume"], "next and louder")
+    assert json.loads(kindle.lines("commands")[-1])["volume"] == 35
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    silent(kindle)
+    kindle.screenshot("live-playing")
+
+
+def a_tap_is_answered_quickly(kindle):
+    playing(kindle)
+    area = (544, 1454, 148, 148)
+    before = kindle.picture(*area)
+    subprocess.run(["xdotool", "mousemove", *map(str, PLAY), "mousedown", "1"],
+                   env=kindle.environment)
+    began = time.time()
+    wait(lambda: kindle.picture(*area) != before, "highlight", 2)
+    took = time.time() - began
+    subprocess.run(["xdotool", "mouseup", "1"], env=kindle.environment)
+    assert took < 0.3, took
+
+
+def headphones_disconnect(kindle):
+    playing(kindle)
+    kindle.headphones(False)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    silent(kindle)
+    kindle.screenshot("live-disconnected")
+    sent = len(kindle.commands())
+    kindle.headphones(True)
+    assert steady(lambda: len(kindle.commands())), "music restarted by itself"
+    kindle.tap(PLAY)
+    wait(lambda: len(kindle.commands()) > sent, "play again")
+
+
+def sound_system_fails(kindle):
+    playing(kindle)
+    kindle.set("fail-gst-launch-0.10")
+    subprocess.run(["pkill", "-f", f"{kindle.root}/bin/gst-launch"], check=True)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    kindle.push(type="playback_changed", status="paused")
+    (kindle.state / "fail-gst-launch-0.10").unlink()
+    before = kindle.sound()
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound again")
+
+
+def sleep_is_put_off_only_for_music(kindle):
+    playing(kindle)
+    asked = lambda: sum("deferSuspend" in call for call in kindle.lines("calls"))
+    before = asked()
+    kindle.event("readyToSuspend")
+    wait(lambda: asked() > before, "staying awake")
+
+
+def battery_runs_out(kindle):
+    kindle.set("battLevel", "4")
+    playing(kindle)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause at 4%", 25)
+
+
+def another_device_takes_over(kindle):
+    playing(kindle)
+    kindle.devices = [{"id": "k", "name": "Kitchen", "is_active": True}]
+    kindle.push(type="device_changed", is_active=False, device_name="Spindle")
+    wait(lambda: any("/player/devices" in r[2] for r in kindle.requests), "asking who plays")
+    time.sleep(0.4)
+    kindle.screenshot("live-elsewhere")
+    kindle.tap((618, 1500))
+    wait(lambda: kindle.commands()[-2:] == ["activate", "play"], "taking over")
+
+
+def killed_player_comes_back(kindle):
+    playing(kindle)
+    os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
+    wait(lambda: len(kindle.lines("starts")) == 2, "a restart")
+
+
+def crashing_player_is_not_restarted_forever(kindle):
+    kindle.set("crash")
+    kindle.start()
+    wait(lambda: len(kindle.lines("starts")) == 4, "four starts", 25)
+    assert steady(lambda: len(kindle.lines("starts")), 3), "still restarting"
+    kindle.screenshot("live-broken")
+    assert kindle.stop() == 0
+
+
+def expired_player_waits_for_permission(kindle):
+    kindle.set("expired")
+    kindle.start()
+    wait(lambda: kindle.lines("starts"), "a start")
+    time.sleep(0.5)
+    kindle.screenshot("live-expired")
+    assert not any("soloist-builds" in r[1] for r in kindle.requests), "updated without asking"
+    folder = kindle.root / "new"
+    folder.mkdir()
+    shutil.copy(HERE / "soloist.py", folder / "soloist")
+    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
+    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    (kindle.state / "expired").unlink()
+    kindle.press_button()
+    wait(lambda: len(kindle.lines("starts")) == 2, "the new version")
+
+
+def damaged_update_keeps_the_old_player(kindle):
+    kindle.set("expired")
+    kindle.archive = b"not an archive"
+    before = (kindle.player / "soloist").read_bytes()
+    kindle.start()
+    wait(lambda: kindle.lines("starts"), "a start")
+    time.sleep(0.5)
+    kindle.press_button()
+    wait(lambda: any("soloist-builds" in r[1] for r in kindle.requests), "a download")
+    time.sleep(0.5)
+    kindle.screenshot("live-failed")
+    assert (kindle.player / "soloist").read_bytes() == before
+    assert sorted(p.name for p in kindle.player.iterdir()) == ["soloist"]
+
+
+def pairing_opens_and_closes_the_firewall(kindle):
+    kindle.set("unpaired")
+    kindle.set("rules", "-i lo -j ACCEPT")
+    kindle.start()
+    rules = wait(lambda: len(kindle.lines("rules")) == 3 and kindle.lines("rules"), "open ports")
+    assert any("udp --dport 5353" in rule for rule in rules), rules
+    kindle.screenshot("live-pairing")
+    kindle.push(type="auth_state", logged_in=True, is_active=False, device_name="Spindle")
+    wait(lambda: kindle.lines("rules") == ["-i lo -j ACCEPT"], "closed ports")
+
+
+def killed_spindle_leaves_nothing_behind(kindle):
+    kindle.set("unpaired")
+    kindle.set("BTstate", "0")
+    kindle.start()
+    wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
+    wait(lambda: kindle.lines("BTstate") == ["1"], "Bluetooth on")
+    engine = kindle.lines("starts")[-1]
+    kindle.stop(signal.SIGKILL)
+    wait(lambda: not alive(engine), "the player to end too")
+    kindle.set("fail-iptables")
+    assert kindle.restore() == 1, "a failed clean-up was reported as done"
+    (kindle.state / "fail-iptables").unlink()
+    assert kindle.restore() == 0
+    assert kindle.lines("rules") == [] and kindle.lines("BTstate") == ["0"]
+    assert not (kindle.home / "changes").exists()
+
+
+def closing_puts_everything_back(kindle):
+    kindle.set("BTstate", "0")
+    playing(kindle)
+    engine = kindle.lines("starts")[-1]
+    kindle.tap(CLOSE)
+    assert kindle.process.wait(10) == 0
+    assert not alive(engine), "the player still runs"
+    assert kindle.lines("BTstate") == ["0"]
+    left = subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/"], capture_output=True)
+    assert left.stdout == b"", "helper programs still run"
+
+
+def first_start(kindle):
+    (kindle.player / "soloist").unlink()
+    kindle.start()
+    time.sleep(0.5)
+    kindle.screenshot("live-keys")
+    folder = kindle.root / "new"
+    folder.mkdir()
+    shutil.copy(HERE / "soloist.py", folder / "soloist")
+    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
+    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    (kindle.drive / "setup.txt").write_text("client_id=client-1\r\nsoloist_key=key-1\r\n")
+    kindle.press_button()
+    wait(lambda: kindle.lines("starts"), "the player", 15)
+    assert (kindle.state / "key").read_text() == "key-1"
+    assert not (kindle.drive / "setup.txt").exists(), "the key is still on the USB drive"
+    time.sleep(0.6)
+    kindle.screenshot("live-sign-in")
+    kindle.press_button()
+    address = wait(lambda: kindle.lines("start"), "the browser")[0]
+    prefix = "app://com.lab126.browser?view="
+    assert address.startswith(prefix), address
+    page = urllib.parse.urlsplit(urllib.parse.unquote(address[len(prefix):]))
+    query = dict(urllib.parse.parse_qsl(page.query))
+    assert (page.hostname, query["client_id"]) == ("accounts.spotify.com", "client-1")
+    kindle.challenge = query["code_challenge"]
+    back = f"{query['redirect_uri']}?code=good-code&state={query['state']}"
+    assert b"connected" in urllib.request.urlopen(back).read()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    account = kindle.home / "account.json"
+    assert json.loads(account.read_text())["refresh"] == "refresh-1"
+    assert account.stat().st_mode & 0o777 == 0o600
+
+
+def expired_sign_in_asks_again(kindle):
+    kindle.save_account("old")
+    kindle.start()
+    wait(lambda: any(r[1] == "accounts.spotify.com" for r in kindle.requests), "a refresh")
+    time.sleep(0.4)
+    kindle.press_button()
+    wait(lambda: kindle.lines("start"), "the browser")
+
+
+def spotify_unreachable(kindle):
+    kindle.api_status = 503
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
+    time.sleep(0.3)
+    kindle.screenshot("live-unreachable")
+    assert kindle.process.poll() is None
+
+
+def report_holds_nothing_private(kindle):
+    playing(kindle)
+    subprocess.run([PROGRAM, "report"], env=kindle.environment, check=True)
+    text = (kindle.drive / "report.txt").read_text()
+    for secret in ("Paper Lanterns", "Marlow", "refresh-1", "access-1", "client-1", "spotify:"):
+        assert secret not in text, secret
+    assert "Headphones: true" in text and "Playing" in text, text
+
+
+FRESH = {first_start}
+SCENARIOS = [
+    value for name, value in list(globals().items())
+    if callable(value) and getattr(value, "__code__", None)
+    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent")
+]
+
+
+def check(scenario):
+    kindle, began = Kindle(signed_in=scenario not in FRESH), time.time()
+    try:
+        scenario(kindle)
+        print(f"ok    {scenario.__name__} ({time.time() - began:.1f} s)", flush=True)
+        kindle.close()
+        shutil.rmtree(kindle.root)
+        return True
+    except Exception:
+        report = [f"FAIL  {scenario.__name__}, files in {kindle.root}", traceback.format_exc()]
+        report.append((kindle.root / "errors").read_text()[-600:])
+        print("\n".join(report), flush=True)
+        kindle.screenshot(f"failed-{scenario.__name__}")
+        kindle.close()
+        return False
+
+
+def main():
+    chosen = [s for s in SCENARIOS if not sys.argv[2:] or s.__name__ in sys.argv[2:]]
+    # Reaction time is measured alone, so the other scenarios cannot slow it down.
+    alone = [scenario for scenario in chosen if scenario is a_tap_is_answered_quickly]
+    with concurrent.futures.ThreadPoolExecutor(min(6, os.cpu_count())) as pool:
+        results = list(pool.map(check, [s for s in chosen if s not in alone]))
+    results += map(check, alone)
+    print(f"{sum(results)} of {len(results)} scenarios passed")
+    sys.exit(0 if results and all(results) else 1)
+
+
+if __name__ == "__main__":
+    main()

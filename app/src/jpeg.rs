@@ -403,7 +403,7 @@ fn progressive_block(
         }
         return;
     }
-    let mut refine = |value: &mut i16, bits: &mut Bits| {
+    let refine = |value: &mut i16, bits: &mut Bits| {
         if bits.bit() == 1 && *value & one == 0 {
             *value = value.saturating_add(if *value > 0 { one } else { -one });
         }

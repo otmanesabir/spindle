@@ -335,7 +335,7 @@ impl Page<'_> {
         self.close_button();
         self.status(model);
 
-        let width = self.width - 2 * MARGIN - 190;
+        let width = self.width - 2 * MARGIN - 370;
         self.text(Face::Title, 68, MARGIN, 246, width, BLACK, &collection.title);
         self.text(Face::Text, 36, MARGIN, 308, width, GREY, &collection.detail);
         let (x, y) = (self.width - MARGIN - 66, 246);
@@ -345,6 +345,7 @@ impl Page<'_> {
             rect(x - 90, y - 90, 180, 180),
             Action::Play { collection: collection.clone(), track: None },
         );
+        self.shuffle_button(x - 180, y, model.player.shuffle);
 
         let Some(items) = self.loaded(&model.tracks, "No songs here.", 380) else {
             self.now_playing(model);
@@ -437,6 +438,23 @@ impl Page<'_> {
             self.polygon(&[(x - 18, y - 28), (x + 28, y), (x - 18, y + 28)], BLACK);
         }
         self.tap(rect(x - 80, top, 160 + MARGIN, 146), Action::PlayPause);
+    }
+
+    fn shuffle_button(&mut self, x: i32, y: i32, on: bool) {
+        let shade = if on { WHITE } else { BLACK };
+        if on {
+            self.circle(x, y, 66, BLACK);
+        }
+        for side in [-1, 1] {
+            let (start, end) = (y - 19 * side, y + 19 * side);
+            self.stroke(
+                &[(x - 34, start), (x - 18, start), (x + 14, end), (x + 32, end)],
+                6,
+                shade,
+            );
+            self.stroke(&[(x + 22, end - 12), (x + 34, end), (x + 22, end + 12)], 6, shade);
+        }
+        self.tap(rect(x - 90, y - 90, 180, 180), Action::Shuffle);
     }
 
     fn notice(&mut self, notice: &Notice) {

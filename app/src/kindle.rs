@@ -1,0 +1,315 @@
+//! Talks to the Kindle through the command-line tools it ships with.
+
+use std::io::{self, BufRead, BufReader};
+use std::net::{Ipv4Addr, UdpSocket};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Sender;
+use std::thread;
+
+const BLUETOOTH: &str = "com.lab126.btfd";
+const AUDIO: &str = "com.lab126.audiomgrd";
+const POWER: &str = "com.lab126.powerd";
+const DISCOVERY_PORT: u16 = 5353;
+/// How long one request keeps the Kindle awake, in seconds.
+const AWAKE: &str = "300";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    Headphones(bool),
+    /// The Kindle is about to sleep and is asking whether it may.
+    Sleeping,
+}
+
+pub fn run(program: &str, arguments: &[&str]) -> Option<String> {
+    let output = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    output.status.success().then_some(text)
+}
+
+fn get(service: &str, property: &str) -> Option<i32> {
+    run("lipc-get-prop", &[service, property])?.parse().ok()
+}
+
+fn set(service: &str, property: &str, kind: &str, value: &str) -> bool {
+    run("lipc-set-prop", &[kind, service, property, value]).is_some()
+}
+
+/// The charge in percent, and whether the Kindle is charging.
+pub fn battery() -> Option<(u8, bool)> {
+    let level = get(POWER, "battLevel").and_then(|level| u8::try_from(level).ok())?;
+    Some((level, get(POWER, "isCharging") == Some(1)))
+}
+
+/// Whether sound has somewhere to go: 1 is Bluetooth and 2 is USB-C.
+pub fn headphones() -> Option<bool> {
+    get(AUDIO, "audioOutputConnected").map(|output| output > 0)
+}
+
+pub fn stay_awake() {
+    set(POWER, "deferSuspend", "-i", AWAKE);
+}
+
+pub fn open_browser(url: &str) -> bool {
+    let view = crate::http::encode(url);
+    let page = format!("app://com.lab126.browser?view={view}");
+    set("com.lab126.appmgrd", "start", "-s", &page)
+}
+
+/// Something Spindle changes on the Kindle and has to put back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Change {
+    /// A port opened in the firewall.
+    Door(Protocol, u16),
+    /// Bluetooth was off and has been switched on.
+    Bluetooth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Protocol {
+    Tcp,
+    Udp,
+}
+
+/// Changes are written down before they are made, so they can be undone even after a crash.
+pub struct Changes {
+    file: PathBuf,
+    made: Vec<Change>,
+}
+
+fn rule(action: &str, protocol: Protocol, port: u16) -> bool {
+    let protocol = match protocol {
+        Protocol::Tcp => "tcp",
+        Protocol::Udp => "udp",
+    };
+    let port = port.to_string();
+    let rule = ["-i", "wlan0", "-p", protocol, "--dport", &port, "-j", "ACCEPT"];
+    run("iptables", &[&[action, "INPUT"], &rule[..]].concat()).is_some()
+}
+
+/// Whether the firewall says it has no rule for this port. Not being able to ask is a no.
+fn closed(port: u16) -> bool {
+    let wanted = format!("--dport {port} ");
+    run("iptables", &["-S", "INPUT"]).is_some_and(|rules| !rules.contains(&wanted))
+}
+
+impl Change {
+    fn make(self) {
+        match self {
+            Change::Door(protocol, port) => {
+                rule("-I", protocol, port);
+            }
+            // Headphones that fall quiet are disconnected after a while. The service reads the
+            // setting that prevents this only while its radio is starting, so it comes first.
+            Change::Bluetooth => {
+                set(BLUETOOTH, "ensureBTconnection", "-i", "1");
+                set(BLUETOOTH, "BTenable", "-s", "1:1");
+            }
+        }
+    }
+
+    /// Returns whether the change is gone.
+    fn undo(self) -> bool {
+        match self {
+            Change::Door(protocol, port) => rule("-D", protocol, port) || closed(port),
+            Change::Bluetooth => {
+                set(BLUETOOTH, "ensureBTconnection", "-i", "0");
+                set(BLUETOOTH, "BTenable", "-s", "0:1")
+            }
+        }
+    }
+
+    fn write(self) -> String {
+        match self {
+            Change::Door(Protocol::Tcp, port) => format!("tcp {port}\n"),
+            Change::Door(Protocol::Udp, port) => format!("udp {port}\n"),
+            Change::Bluetooth => "bluetooth\n".into(),
+        }
+    }
+
+    fn read(line: &str) -> Option<Self> {
+        match line.split_once(' ') {
+            Some(("tcp", port)) => Some(Change::Door(Protocol::Tcp, port.parse().ok()?)),
+            Some(("udp", port)) => Some(Change::Door(Protocol::Udp, port.parse().ok()?)),
+            None if line == "bluetooth" => Some(Change::Bluetooth),
+            _ => None,
+        }
+    }
+}
+
+impl Changes {
+    /// Picks up changes left behind by a run that did not end cleanly.
+    pub fn open(file: PathBuf) -> Self {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        Self { file, made: text.lines().filter_map(Change::read).collect() }
+    }
+
+    fn save(&self) -> io::Result<()> {
+        if self.made.is_empty() {
+            return match std::fs::remove_file(&self.file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        let text: String = self.made.iter().map(|change| change.write()).collect();
+        let draft = self.file.with_extension("new");
+        std::fs::write(&draft, text)?;
+        std::fs::File::open(&draft)?.sync_all()?;
+        std::fs::rename(draft, &self.file)
+    }
+
+    /// Nothing is changed unless it could be written down first.
+    pub fn make(&mut self, change: Change) -> io::Result<()> {
+        if self.made.contains(&change) {
+            return Ok(());
+        }
+        self.made.push(change);
+        if let Err(error) = self.save() {
+            self.made.pop();
+            return Err(error);
+        }
+        change.make();
+        Ok(())
+    }
+
+    /// Undoes the chosen changes. Whatever could not be undone stays written down.
+    pub fn undo(&mut self, chosen: impl Fn(Change) -> bool) -> bool {
+        self.made.retain(|&change| !chosen(change) || !change.undo());
+        let _ = self.save();
+        !self.made.iter().any(|&change| chosen(change))
+    }
+
+    pub fn switch_bluetooth_on(&mut self) -> io::Result<()> {
+        match get(BLUETOOTH, "BTstate") {
+            Some(0) => self.make(Change::Bluetooth),
+            _ => Ok(()),
+        }
+    }
+
+    /// Lets the Spotify app on the same Wi-Fi find the engine. The Kindle normally drops
+    /// everything it did not ask for, so these ports are open only while pairing.
+    pub fn open_doors(&mut self, port: u16) -> io::Result<()> {
+        self.make(Change::Door(Protocol::Udp, DISCOVERY_PORT))?;
+        self.make(Change::Door(Protocol::Tcp, port))
+    }
+
+    pub fn close_doors(&mut self) -> bool {
+        self.undo(|change| matches!(change, Change::Door(..)))
+    }
+}
+
+/// Listens for headphones and sleep without polling.
+pub struct Watcher(Vec<Child>);
+
+impl Watcher {
+    pub fn start<T: Send + 'static>(events: &Sender<T>, wrap: fn(Event) -> T) -> Self {
+        let watch = |service: &str, name: &str, read: fn() -> Option<Event>| {
+            let mut child = Command::new("lipc-wait-event")
+                .args(["-m", service, name])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            let lines = BufReader::new(child.stdout.take()?).lines();
+            let events = events.clone();
+            thread::spawn(move || {
+                for _ in lines.map_while(Result::ok) {
+                    if let Some(event) = read()
+                        && events.send(wrap(event)).is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            Some(child)
+        };
+        let audio = watch(AUDIO, "audioOutputChanged", || headphones().map(Event::Headphones));
+        let power = watch(POWER, "readyToSuspend", || Some(Event::Sleeping));
+        Self(audio.into_iter().chain(power).collect())
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The port other devices reach a process on: its one listening socket that is not local-only.
+pub fn public_port(process: u32) -> Option<u16> {
+    let sockets: Vec<String> = std::fs::read_dir(format!("/proc/{process}/fd"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| std::fs::read_link(entry.path()).ok()?.to_str().map(str::to_owned))
+        .filter_map(|link| Some(link.strip_prefix("socket:[")?.strip_suffix(']')?.to_owned()))
+        .collect();
+    let tables = ["tcp", "tcp6"].map(|name| format!("/proc/{process}/net/{name}"));
+    tables
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .find_map(|table| listening(&table, &sockets))
+}
+
+fn listening(table: &str, sockets: &[String]) -> Option<u16> {
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (address, port) = fields.get(1)?.split_once(':')?;
+        let open = *fields.get(3)? == "0A" && address.bytes().all(|b| b == b'0');
+        let ours = sockets.iter().any(|socket| Some(&socket.as_str()) == fields.get(9));
+        (open && ours).then(|| u16::from_str_radix(port, 16).ok())?
+    })
+}
+
+/// Whether there is a route to the internet. Nothing is sent.
+pub fn online() -> bool {
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .and_then(|socket| socket.connect((Ipv4Addr::new(1, 1, 1, 1), 443)))
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changes_survive_a_crash_and_bad_lines_are_ignored() {
+        let file = std::env::temp_dir().join(format!("spindle-changes-{}", std::process::id()));
+        let all = [
+            Change::Door(Protocol::Udp, 5353),
+            Change::Door(Protocol::Tcp, 40_000),
+            Change::Bluetooth,
+        ];
+        let changes = Changes { file: file.clone(), made: all.to_vec() };
+        changes.save().unwrap();
+        assert_eq!(Changes::open(file.clone()).made, all);
+        std::fs::write(&file, "tcp 99999\ntcp 1; reboot\nbluetooth\n\n").unwrap();
+        assert_eq!(Changes::open(file.clone()).made, [Change::Bluetooth]);
+        Changes { file: file.clone(), made: Vec::new() }.save().unwrap();
+        assert!(!file.exists());
+        let nowhere = std::path::PathBuf::from("/nonexistent/changes");
+        assert!(Changes { file: nowhere, made: Vec::new() }.make(Change::Bluetooth).is_err());
+    }
+
+    #[test]
+    fn finds_only_the_open_port_of_this_process() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            0: 0100007F:24AF 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 11 1\n\
+            1: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 12 1\n\
+            2: 00000000:9A71 00000000:0000 01 00000000:00000000 00:00000000 00000000 0 0 13 1\n\
+            3: 00000000:9A72 00000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 13 1\n";
+        assert_eq!(listening(table, &["11".into(), "13".into()]), Some(0x9A72));
+        assert_eq!(listening(table, &["11".into()]), None);
+        let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(public_port(std::process::id()), Some(port));
+    }
+}
