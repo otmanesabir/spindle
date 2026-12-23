@@ -49,14 +49,24 @@ pub enum Event {
     Engine(engine::Event),
     Kindle(kindle::Event),
     NoSound,
-    Battery { level: u8, charging: bool },
+    Battery {
+        level: u8,
+        charging: bool,
+    },
     Online(bool),
     Shelf(Shelf, Result<Vec<Collection>, Failure>),
     Tracks(String, Result<Vec<Track>, Failure>),
     Artwork(String, Option<Image>),
     Started(Result<(), Failure>),
     ActiveDevice(Option<String>),
-    SignedIn(Result<(), Failure>),
+    /// Setup that needed Spotify can go on.
+    Reachable {
+        update: bool,
+    },
+    /// The code from the computer has been traded, or refused, after waiting for Spotify.
+    SignedIn,
+    /// Whether the sign-in file is on the drive.
+    SignInReady(bool),
     ReportSaved(bool),
 }
 
@@ -90,6 +100,7 @@ pub enum Effect {
     Pairing(bool),
     SetUp,
     Update,
+    /// Puts the file on the drive with which the owner signs in on a computer.
     SignIn,
     SaveReport,
     Quit,
@@ -129,6 +140,9 @@ fn notice(title: &str, body: &str, button: Option<(&str, Action)>) -> View {
 fn explain(failure: &Failure) -> String {
     match failure {
         Failure::Expired => "Your Spotify sign-in has expired.".into(),
+        Failure::Refused => "The sign-in came too late or was used before. Connect your Kindle \
+             again, open “Sign in to Spotify” once more, and eject the Kindle right after."
+            .into(),
         Failure::Network(reason) => reason.clone(),
     }
 }
@@ -181,9 +195,10 @@ fn setup_view(setup: &Setup) -> View {
         ),
         Setup::SignIn => notice(
             "Sign in to see your library",
-            "Spotify’s sign-in page opens in the Kindle browser. When it says Spindle is \
-             connected, you come back here.",
-            Some(("Sign in", Action::SignIn)),
+            "Connect your Kindle to your Mac with a USB cable. In its Spindle folder, open “Sign \
+             in to Spotify”. When the page says so, eject the Kindle.\nWithout signing in, you \
+             can choose Spindle in Spotify on your phone and play music from there.",
+            None,
         ),
         Setup::Done => library,
     }
@@ -198,6 +213,7 @@ impl App {
             tracks: Load::Waiting,
             battery: None,
             online: true,
+            signed_out: false,
             message: None,
         };
         Self {
@@ -231,11 +247,23 @@ impl App {
             return Vec::new();
         }
         let before = std::mem::replace(&mut self.setup, setup);
+        self.model.signed_out = self.setup == Setup::SignIn;
         let mut effects = self.show(setup_view(&self.setup), now);
         if before == Setup::Pairing {
             effects.push(Effect::Pairing(false));
         } else if self.setup == Setup::Pairing {
             effects.push(Effect::Pairing(true));
+        }
+        if self.setup == Setup::SignIn {
+            effects.push(Effect::SignIn);
+        }
+        effects
+    }
+
+    fn sign_in(&mut self, failure: &Failure, now: Instant) -> Vec<Effect> {
+        let effects = self.enter(Setup::SignIn, now);
+        if *failure == Failure::Refused && !effects.is_empty() {
+            self.model.view = notice("Sign-in didn’t finish", &explain(failure), None);
         }
         effects
     }
@@ -243,6 +271,10 @@ impl App {
     fn show(&mut self, view: View, now: Instant) -> Vec<Effect> {
         let mut effects = Vec::new();
         match &view {
+            View::Library { .. } | View::Tracks { .. } if self.setup == Setup::SignIn => {
+                self.model.view = setup_view(&self.setup);
+                return vec![Effect::SignIn];
+            }
             View::Library { shelf, .. } => {
                 let kept = &self.shelves[*shelf as usize];
                 match kept.as_ref().filter(|(at, _)| now.duration_since(*at) < SHELF_AGE) {
@@ -333,7 +365,10 @@ impl App {
                     effects
                 }
             },
-            Action::SignIn => vec![Effect::SignIn],
+            Action::SignIn => {
+                self.model.view = setup_view(&Setup::SignIn);
+                vec![Effect::SignIn]
+            }
             Action::SaveReport => vec![Effect::SaveReport],
             // Music goes on while the owner reads. Closing Spindle when it is quiet ends it.
             Action::Quit if sounding => {
@@ -383,7 +418,15 @@ impl App {
     pub fn handle(&mut self, event: Event, now: Instant) -> Vec<Effect> {
         match event {
             Event::Setup(setup) => self.enter(setup, now),
-            Event::Engine(event) => self.engine(event, now),
+            Event::Engine(event) => {
+                let before = self.sounding();
+                let effects = self.engine(event, now);
+                // Music chosen on a phone is shown, but later songs leave the instructions alone.
+                if self.setup == Setup::SignIn && !before && self.sounding() {
+                    self.model.view = View::Playing;
+                }
+                effects
+            }
             Event::Kindle(kindle::Event::Output(output)) => self.output(output, now),
             Event::Kindle(kindle::Event::Computer(true)) => {
                 let mut effects = self.enter(Setup::Computer, now);
@@ -409,16 +452,16 @@ impl App {
             Event::Battery { level, charging } => self.battery(level, charging, now),
             Event::Online(online) => {
                 let was = std::mem::replace(&mut self.model.online, online);
-                let back = online && !was;
-                match (&self.model.view, &self.model.shelf, &self.model.tracks) {
-                    (View::Library { .. }, Load::Failed(_), _)
-                    | (View::Tracks { .. }, _, Load::Failed(_))
-                        if back =>
-                    {
-                        self.act(Action::Retry, now)
-                    }
-                    _ => Vec::new(),
+                if online && !was { self.load_again(now) } else { Vec::new() }
+            }
+            Event::SignedIn => self.load_again(now),
+            Event::Reachable { update } => {
+                if self.setup != Setup::Unreachable {
+                    return Vec::new();
                 }
+                let mut effects = self.enter(Setup::Starting, now);
+                effects.push(if update { Effect::Update } else { Effect::SetUp });
+                effects
             }
             Event::Shelf(shelf, result) => {
                 let load = match result {
@@ -426,7 +469,9 @@ impl App {
                         self.shelves[shelf as usize] = Some((now, found.clone()));
                         Load::Ready(found)
                     }
-                    Err(Failure::Expired) => return self.enter(Setup::SignIn, now),
+                    Err(failure @ (Failure::Expired | Failure::Refused)) => {
+                        return self.sign_in(&failure, now);
+                    }
                     Err(failure) => Load::Failed(explain(&failure)),
                 };
                 if matches!(self.model.view, View::Library { shelf: shown, .. } if shown == shelf) {
@@ -437,7 +482,9 @@ impl App {
             Event::Tracks(uri, result) => {
                 let load = match result {
                     Ok(found) => Load::Ready(found),
-                    Err(Failure::Expired) => return self.enter(Setup::SignIn, now),
+                    Err(failure @ (Failure::Expired | Failure::Refused)) => {
+                        return self.sign_in(&failure, now);
+                    }
                     Err(failure) => Load::Failed(explain(&failure)),
                 };
                 if matches!(&self.model.view, View::Tracks { collection, .. } if collection.uri == uri)
@@ -454,7 +501,10 @@ impl App {
                 Vec::new()
             }
             Event::Started(Ok(())) => Vec::new(),
-            Event::Started(Err(Failure::Expired)) => self.enter(Setup::SignIn, now),
+            Event::Started(Err(failure @ (Failure::Expired | Failure::Refused))) => {
+                self.model.player.playback = Playback::Paused;
+                self.sign_in(&failure, now)
+            }
             Event::Started(Err(failure)) => {
                 self.model.player.playback = Playback::Paused;
                 self.say(&explain(&failure));
@@ -466,21 +516,15 @@ impl App {
                 }
                 Vec::new()
             }
-            Event::SignedIn(Ok(())) => {
-                self.shelves = [None, None, None];
-                let mut effects = self.enter(Setup::Done, now);
-                effects.push(Effect::ComeForward);
-                effects
-            }
-            Event::SignedIn(Err(failure)) => {
-                if self.setup == Setup::SignIn {
+            Event::SignInReady(ready) => {
+                if !ready && self.model.signed_out && matches!(self.model.view, View::Notice(_)) {
                     self.model.view = notice(
-                        "Sign-in didn’t finish",
-                        &explain(&failure),
+                        "The sign-in file couldn’t be saved",
+                        "Your Kindle may be full, or still connected to a computer.",
                         Some(("Try again", Action::SignIn)),
                     );
                 }
-                vec![Effect::ComeForward]
+                Vec::new()
             }
             Event::ReportSaved(saved) => {
                 self.model.view = match saved {
@@ -498,6 +542,14 @@ impl App {
                 };
                 Vec::new()
             }
+        }
+    }
+
+    fn load_again(&mut self, now: Instant) -> Vec<Effect> {
+        match (&self.model.view, &self.model.shelf, &self.model.tracks) {
+            (View::Library { .. }, Load::Failed(_), _)
+            | (View::Tracks { .. }, _, Load::Failed(_)) => self.act(Action::Retry, now),
+            _ => Vec::new(),
         }
     }
 
@@ -680,10 +732,10 @@ impl App {
         }
     }
 
-    /// Spotify's player costs power even when it is quiet, so it does not wait behind a book. The
-    /// sign-in page covers the window too, but that is part of using it.
+    /// Spotify's player costs power even when it is quiet, so it does not wait behind a book.
+    /// While a computer is connected, the Kindle covers the window itself.
     fn unused(&self) -> bool {
-        self.hidden || (!self.visible && self.setup == Setup::Done)
+        self.hidden || (!self.visible && matches!(self.setup, Setup::Done | Setup::SignIn))
     }
 
     pub fn show_again(&mut self) -> Vec<Effect> {
@@ -848,12 +900,13 @@ mod tests {
         app.handle(Event::Engine(E::Playback(Playback::Paused)), paused);
         assert_ne!(app.tick(paused + seconds(599)), [Effect::Quit]);
         assert_eq!(app.tick(paused + seconds(600)), [Effect::Quit]);
-        // The browser with the sign-in page covers the window as well.
-        let mut signing_in = App::new();
-        signing_in.handle(Event::Setup(Setup::SignIn), now);
-        signing_in.seen(false, now);
-        assert_eq!(signing_in.tick(now + seconds(700)), []);
-        assert_eq!(signing_in.next_tick(now + seconds(700)), None);
+        for (setup, ends) in [(Setup::SignIn, true), (Setup::Computer, false)] {
+            let mut waiting = App::new();
+            waiting.handle(Event::Setup(setup), now);
+            waiting.seen(false, now);
+            assert_eq!(waiting.tick(now + seconds(700)) == [Effect::Quit], ends);
+            assert_eq!(waiting.next_tick(now + seconds(700)), ends.then_some(Duration::ZERO));
+        }
     }
 
     #[test]
@@ -904,18 +957,91 @@ mod tests {
         assert_eq!(app.handle(Event::Engine(E::Active(true)), now), [Effect::Pause]);
     }
 
+    fn title(app: &App) -> &str {
+        let View::Notice(notice) = &app.model.view else { return "" };
+        &notice.title
+    }
+
+    fn library() -> Action {
+        Action::Show(View::Library { shelf: Shelf::Playlists, page: 0 })
+    }
+
     #[test]
     fn an_expired_sign_in_asks_again_and_keeps_the_music() {
         let now = Instant::now();
         let mut app = playing(now);
-        let effects = app.handle(Event::Shelf(Shelf::Playlists, Err(Failure::Expired)), now);
-        assert_eq!(effects, []);
-        assert!(matches!(&app.model.view, View::Notice(n) if n.title.starts_with("Sign in")));
-        assert!(app.sounding());
-        assert_eq!(
-            app.handle(Event::SignedIn(Ok(())), now),
-            [Effect::LoadShelf(Shelf::Playlists), Effect::ComeForward]
-        );
+        let expired = || Event::Shelf(Shelf::Playlists, Err(Failure::Expired));
+        assert_eq!(app.handle(expired(), now), [Effect::SignIn]);
+        assert!(title(&app).starts_with("Sign in") && app.sounding() && app.model.signed_out);
+        assert_eq!(app.handle(expired(), now), [], "a late reply");
+        // The next song does not take the instructions away.
+        app.handle(Event::Engine(E::Track(Some(song("b")))), now);
+        app.handle(Event::Engine(E::Playback(Playback::Playing)), now);
+        assert!(title(&app).starts_with("Sign in"));
+        // The computer brings the code back.
+        app.handle(Event::Kindle(kindle::Event::Computer(true)), now);
+        assert!(!app.model.signed_out);
+        assert_eq!(app.handle(Event::Kindle(kindle::Event::Computer(false)), now), [Effect::SetUp]);
+        let ready = Event::Engine(E::Account { paired: true, active: false });
+        assert_eq!(app.handle(ready, now), [Effect::LoadShelf(Shelf::Playlists)]);
+        app.handle(Event::Shelf(Shelf::Playlists, Err(Failure::Refused)), now);
+        assert_eq!(title(&app), "Sign-in didn’t finish");
+    }
+
+    #[test]
+    fn music_from_a_phone_can_be_used_without_signing_in() {
+        let now = Instant::now();
+        let mut app = App::new();
+        app.handle(Event::Engine(E::Account { paired: true, active: false }), now);
+        app.handle(output(Output::Bluetooth), now);
+        app.handle(Event::Shelf(Shelf::Playlists, Err(Failure::Expired)), now);
+        app.handle(Event::Engine(E::Active(true)), now);
+        app.handle(Event::Engine(E::Playback(Playback::Playing)), now);
+        assert!(title(&app).starts_with("Sign in"), "there is nothing to show yet");
+        app.handle(Event::Engine(E::Track(Some(song("a")))), now);
+        assert!(app.model.view == View::Playing);
+        assert_eq!(app.act(Action::PlayPause, now), [Effect::Pause]);
+        assert_eq!(app.act(library(), now), [Effect::SignIn]);
+        assert!(title(&app).starts_with("Sign in"));
+        assert_eq!(app.act(Action::Show(View::Playing), now), []);
+        assert!(app.model.view == View::Playing);
+    }
+
+    #[test]
+    fn setup_goes_on_once_spotify_can_be_reached() {
+        let now = Instant::now();
+        for (update, effect) in [(false, Effect::SetUp), (true, Effect::Update)] {
+            let mut app = App::new();
+            assert_eq!(app.handle(Event::Reachable { update }, now), [], "nothing waited");
+            app.handle(Event::Setup(Setup::Unreachable), now);
+            assert_eq!(title(&app), "Waiting for Spotify");
+            assert_eq!(app.handle(Event::Reachable { update }, now), [effect]);
+            assert_eq!(title(&app), "Starting");
+        }
+        let mut app = playing(now);
+        assert_eq!(app.handle(Event::SignedIn, now), [], "the library is still loading");
+        let failed = Err(Failure::Network("Spindle can’t reach Spotify.".into()));
+        app.handle(Event::Shelf(Shelf::Playlists, failed), now);
+        assert_eq!(app.handle(Event::SignedIn, now), [Effect::LoadShelf(Shelf::Playlists)]);
+    }
+
+    #[test]
+    fn a_sign_in_file_that_cannot_be_saved_is_explained() {
+        let now = Instant::now();
+        let mut app = App::new();
+        app.handle(Event::Setup(Setup::SignIn), now);
+        app.handle(Event::SignInReady(true), now);
+        assert!(title(&app).starts_with("Sign in"));
+        app.handle(Event::SignInReady(false), now);
+        assert!(title(&app).starts_with("The sign-in file"));
+        assert_eq!(app.act(Action::SignIn, now), [Effect::SignIn]);
+        assert!(title(&app).starts_with("Sign in"));
+        app.model.view = View::Playing;
+        app.handle(Event::SignInReady(false), now);
+        assert!(app.model.view == View::Playing, "music on screen was replaced");
+        app.handle(Event::Setup(Setup::Computer), now);
+        app.handle(Event::SignInReady(false), now);
+        assert_eq!(title(&app), "Connected to a computer");
     }
 
     #[test]

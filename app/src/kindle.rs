@@ -91,12 +91,6 @@ pub fn stay_awake() {
     set(POWER, "deferSuspend", "-i", AWAKE);
 }
 
-pub fn open_browser(url: &str) -> bool {
-    let view = crate::http::encode(url);
-    let page = format!("app://com.lab126.browser?view={view}");
-    set("com.lab126.appmgrd", "start", "-s", &page)
-}
-
 /// Something Spindle changes on the Kindle and has to put back.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Change {

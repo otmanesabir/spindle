@@ -49,7 +49,12 @@ pub fn draw(model: &Model, fonts: &mut Fonts, width: i32, height: i32, now: Inst
         View::Playing => page.playing(model, now),
         View::Library { shelf, page: number } => page.library(model, *shelf, *number),
         View::Tracks { collection, page: number } => page.tracks(model, collection, *number),
-        View::Notice(notice) => page.notice(notice),
+        View::Notice(notice) => {
+            page.notice(notice);
+            if model.signed_out {
+                page.now_playing(model);
+            }
+        }
     }
     Screen { canvas: page.canvas, targets: page.targets }
 }
@@ -151,7 +156,8 @@ impl Page<'_> {
     fn playing(&mut self, model: &Model, now: Instant) {
         let library = View::Library { shelf: Shelf::Playlists, page: 0 };
         self.chevron(MARGIN + 14, 84, -1, BLACK);
-        self.text(Face::Bold, 38, MARGIN + 48, 97, 400, BLACK, "Library");
+        let label = if model.signed_out { "Sign in" } else { "Library" };
+        self.text(Face::Bold, 38, MARGIN + 48, 97, 400, BLACK, label);
         self.tap(rect(0, 0, 420, 150), Action::Show(library));
         self.close_button();
         self.status(model);
@@ -473,7 +479,7 @@ impl Page<'_> {
             for line in
                 self.fonts.wrap(Face::Text, 44.0 * scale, paragraph, width as f32 * scale, 12)
             {
-                self.text(Face::Text, 44, MARGIN, y, width, GREY, &line);
+                self.text(Face::Text, 44, MARGIN, y, width, BLACK, &line);
                 y += 64;
             }
             y += 24;
@@ -571,6 +577,7 @@ mod tests {
             tracks: Load::Ready(tracks),
             battery: Some(64),
             online: true,
+            signed_out: false,
             message: None,
         }
     }
@@ -636,12 +643,9 @@ mod tests {
         show(
             "notice",
             &model(View::Notice(Notice {
-                title: "Connect your Spotify account".into(),
-                body: "Spindle opens Spotify’s sign-in page in the Kindle’s browser. \
-                       Your password goes to Spotify and is never seen or stored by Spindle.\n\
-                       You only need to do this once."
-                    .into(),
-                button: Some(("Sign in".into(), Box::new(Action::Retry))),
+                title: "Setup didn’t finish".into(),
+                body: "There is not enough room for Spotify’s player.\nFree about 200 MB.".into(),
+                button: Some(("Try again".into(), Box::new(Action::Retry))),
             })),
         );
     }

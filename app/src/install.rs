@@ -2,6 +2,7 @@
 
 use crate::engine::Paths;
 use crate::http;
+use crate::report::note;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,7 +33,13 @@ pub fn fetch(paths: &Paths) -> io::Result<()> {
 
 fn replace(paths: &Paths, url: &str, folder: &Path) -> io::Result<()> {
     let archive = folder.join("soloist.tar.gz");
-    http::download(url, &archive, MAX_ARCHIVE)?;
+    http::download(url, &archive, MAX_ARCHIVE).map_err(|error| {
+        note(&format!("download: {:?}", error.kind()));
+        match error.kind() {
+            io::ErrorKind::StorageFull => error,
+            _ => io::Error::other("The download from Spotify didn’t finish."),
+        }
+    })?;
     unpack(&archive, folder)?;
     fs::remove_file(&archive)?;
     swap(paths, folder)

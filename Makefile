@@ -13,6 +13,7 @@ lint:
 	cargo fmt --check
 	cargo clippy -q --all-targets -- -D warnings
 	shellcheck -s sh kindle/*.sh tests/*.sh
+	perl -wc "kindle/Sign in to Spotify.command"
 
 unit:
 	cargo test -q

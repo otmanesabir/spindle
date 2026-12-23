@@ -3,6 +3,7 @@
 //! The folder is readable only by its owner and is not on the part of the Kindle shown over USB.
 
 use crate::json::Json;
+use crate::oauth::SignIn;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -46,6 +47,26 @@ impl Folder {
         let refresh = account.refresh.as_deref().map_or(Json::Null, Json::from);
         let json = Json::object([("client", account.client.as_str().into()), ("refresh", refresh)]);
         self.write("account.json", json.to_string().as_bytes())
+    }
+
+    /// The sign-in that was started and waits for its code.
+    pub fn sign_in(&self) -> Option<SignIn> {
+        let json = Json::parse(&fs::read_to_string(self.path("sign-in.json")).ok()?)?;
+        let text = |name| json.at(name).text().map(str::to_owned);
+        Some(SignIn { client: text("client")?, verifier: text("verifier")?, state: text("state")? })
+    }
+
+    pub fn save_sign_in(&self, sign_in: &SignIn) -> io::Result<()> {
+        let json = Json::object([
+            ("client", sign_in.client.as_str().into()),
+            ("verifier", sign_in.verifier.as_str().into()),
+            ("state", sign_in.state.as_str().into()),
+        ]);
+        self.write("sign-in.json", json.to_string().as_bytes())
+    }
+
+    pub fn forget_sign_in(&self) {
+        let _ = fs::remove_file(self.path("sign-in.json"));
     }
 
     /// Replaces a file in one step, so losing power never leaves half of it.

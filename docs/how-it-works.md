@@ -25,8 +25,12 @@ starts Soloist with it by name, so no other program on the Kindle sees it.
 **The Kindle's sound system.** Spindle hands sound to the `mixersink` that reads books aloud. It
 handles Bluetooth and USB-C, so Spindle needs no drivers.
 
-**Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The page in the browser is
-standard OAuth with PKCE and only allows reading the library and controlling playback.
+**Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The
+library needs a second sign-in, standard OAuth with PKCE, which only allows reading the library and
+controlling playback. The Kindle's browser cannot show Spotify's page properly, so it opens on a
+Mac: Spindle keeps a secret on the Kindle and puts a small script with the link on the drive. The
+script waits for Spotify's answer on the Mac itself and saves the one-time code to the drive. After
+you eject the Kindle, Spindle trades code and secret for the sign-in and deletes both files.
 
 **Little work, seldom.** Paused, Spindle does nothing until something happens. Playing, it wakes up
 about 45 times a second, only to pass on sound, and starts no programs. Spotify's player wakes up
@@ -46,7 +50,7 @@ So the player runs separately, and a small guard puts settings back if it crashe
 | Place | Contents |
 | --- | --- |
 | `/var/local/spindle` | Program, sign-in and log. Not visible over USB, readable only by its owner. |
-| `/mnt/us/spindle` | Package, music cache, setup file and report. |
+| `/mnt/us/spindle` | Package, music cache, setup file, sign-in file and report. |
 
 If the private storage is too small for Soloist, it goes into `/mnt/us/spindle/player`. Playing then
 stops while the Kindle is connected to a computer.

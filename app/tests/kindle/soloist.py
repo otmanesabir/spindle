@@ -141,6 +141,7 @@ def pushes():
         path = state / "push"
         lines = path.read_text().splitlines() if path.exists() else []
         for line in lines[seen:]:
+            player.active = json.loads(line).get("is_active", player.active)
             send(line)
         seen = len(lines)
         time.sleep(0.02)

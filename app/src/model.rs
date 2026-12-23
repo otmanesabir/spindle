@@ -129,6 +129,8 @@ pub struct Model {
     pub tracks: Load<Vec<Track>>,
     pub battery: Option<u8>,
     pub online: bool,
+    /// Music from a phone plays without it, but there is no library.
+    pub signed_out: bool,
     /// A short message shown above the controls, such as "Headphones disconnected".
     pub message: Option<String>,
 }

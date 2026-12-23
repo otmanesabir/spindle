@@ -4,10 +4,13 @@ Please report problems privately through GitHub's **Report a vulnerability** but
 
 ## What is protected, and how
 
-- **Your Spotify password** never reaches Spindle. You type it on Spotify's page.
+- **Your Spotify password** never reaches Spindle. You type it on Spotify's page, in your
+  computer's browser.
 - **Your sign-in** is stored in `/var/local/spindle`, readable only by the system user and not
-  visible over USB. Uninstalling deletes it, but not the sign-in to spotify.com that the Kindle's
-  browser may keep. You can end both in your Spotify account.
+  visible over USB. Uninstalling deletes it. You can also end it in your Spotify account.
+- **The sign-in file** on the USB drive holds a link, and for a moment a one-time code. Neither
+  works without a secret that stays in `/var/local/spindle`. What a computer writes there is
+  treated as untrusted, and both files are deleted after signing in.
 - **The key in `setup.txt`** is on the USB drive until Spotify's player has accepted it. It is
   then moved, overwritten and deleted. Flash storage may keep traces, so make a new key if you sell the Kindle.
 - **Connections** use HTTPS with certificate checks against a built-in list. Artwork is loaded only

@@ -1,22 +1,28 @@
 //! Spotify sign-in: OAuth with PKCE, so there is no client secret to protect.
 //!
-//! The browser runs on the same device, and Spotify sends it back to a page served here.
+//! The owner signs in on a computer, and a script on the USB drive brings back a one-time code. The
+//! verifier that belongs to the code never leaves the Kindle's private storage.
 
 use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
+use crate::settings::Folder;
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::Duration;
 
-pub const PORT: u16 = 8898;
+const SCRIPT: &str = include_str!("../../kindle/Sign in to Spotify.command");
+pub const SCRIPT_NAME: &str = "Sign in to Spotify.command";
+pub const CODE_NAME: &str = "sign-in-code.txt";
+/// Where the script on the computer waits. It is also written in the owner's Spotify app.
+const REDIRECT: &str = "http://127.0.0.1:8898/callback";
+const LONGEST_CODE: u64 = 2048;
 pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user-library-read \
                           user-read-recently-played user-read-playback-state \
                           user-modify-playback-state";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
-/// How long one visitor of the sign-in page may keep others waiting.
-const PATIENCE: Duration = Duration::from_secs(3);
 /// In seconds. Spotify uses an hour; anything beyond a day is nonsense.
 const LONGEST_LIFETIME: u64 = 86_400;
 
@@ -24,6 +30,8 @@ const LONGEST_LIFETIME: u64 = 86_400;
 pub enum Failure {
     /// The sign-in is no longer valid and has to be done again.
     Expired,
+    /// The code from the computer came too late, was used before, or belongs to another sign-in.
+    Refused,
     Network(String),
 }
 
@@ -33,11 +41,12 @@ pub struct Tokens {
     pub lifetime: Duration,
 }
 
+/// A sign-in that has been started and waits for its code.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SignIn {
-    client: String,
-    verifier: String,
-    state: String,
-    listener: TcpListener,
+    pub client: String,
+    pub verifier: String,
+    pub state: String,
 }
 
 fn base64url(data: &[u8]) -> String {
@@ -59,18 +68,13 @@ fn random() -> io::Result<String> {
     Ok(base64url(&bytes))
 }
 
-fn redirect() -> String {
-    format!("http://127.0.0.1:{PORT}/callback")
-}
-
 impl SignIn {
-    pub fn start(client: &str) -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", PORT))?;
-        Ok(Self { client: client.to_owned(), verifier: random()?, state: random()?, listener })
+    fn new(client: &str) -> io::Result<Self> {
+        Ok(Self { client: client.to_owned(), verifier: random()?, state: random()? })
     }
 
-    /// The page to open in the browser.
-    pub fn url(&self) -> String {
+    /// The page to open in the computer's browser.
+    fn url(&self) -> String {
         let challenge =
             base64url(digest::digest(&digest::SHA256, self.verifier.as_bytes()).as_ref());
         format!(
@@ -78,97 +82,66 @@ impl SignIn {
              &redirect_uri={}&state={}&code_challenge_method=S256&code_challenge={challenge}",
             encode(&self.client),
             encode(SCOPES),
-            encode(&redirect()),
-            self.state,
+            encode(REDIRECT),
+            encode(&self.state),
         )
     }
 
-    /// Waits for Spotify to send the browser back, ignoring anything without our `state`.
-    pub fn wait(&self, limit: Duration) -> Result<Tokens, Failure> {
-        let network = |error: io::Error| Failure::Network(error.to_string());
-        self.listener.set_nonblocking(true).map_err(network)?;
-        let end = Instant::now() + limit;
-        while Instant::now() < end {
-            let Ok((stream, _)) = self.listener.accept() else {
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
-            };
-            match self.answer(&stream) {
-                Some(Ok(code)) => return self.exchange(&code),
-                Some(Err(())) => return Err(Failure::Network("Sign-in was cancelled.".into())),
-                None => {}
-            }
-        }
-        Err(Failure::Network("Sign-in took too long.".into()))
-    }
-
-    /// What the browser came back with. Not being able to thank it changes nothing.
-    fn answer(&self, stream: &TcpStream) -> Option<Result<String, ()>> {
-        let request = request_line(stream).unwrap_or_default();
-        let found = self.callback(&request);
-        let (status, text) = match found {
-            Some(Ok(_)) => ("200 OK", "Spindle is connected. You can close this page."),
-            Some(Err(())) => ("200 OK", "Sign-in was cancelled. You can close this page."),
-            None => ("404 Not Found", "Nothing here."),
-        };
-        let _ = stream.set_write_timeout(Some(PATIENCE));
-        let _ = write!(
-            &mut &*stream,
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE_START}{text}",
-            PAGE_START.len() + text.len()
-        );
-        found
-    }
-
-    fn callback(&self, line: &str) -> Option<Result<String, ()>> {
-        let query = line.strip_prefix("GET /callback?")?.split(' ').next()?;
-        let value = |name: &str| {
-            query
-                .split('&')
-                .filter_map(|pair| pair.split_once('='))
-                .find(|(key, _)| *key == name)
-                .and_then(|(_, value)| http::decode(value))
-        };
-        if value("state")? != self.state {
-            return None;
-        }
-        Some(value("code").ok_or(()))
-    }
-
-    fn exchange(&self, code: &str) -> Result<Tokens, Failure> {
-        request(&format!(
+    pub fn redeem(&self, code: &str) -> Result<Tokens, Failure> {
+        let result = request(&format!(
             "grant_type=authorization_code&code={}&redirect_uri={}&client_id={}&code_verifier={}",
             encode(code),
-            encode(&redirect()),
+            encode(REDIRECT),
             encode(&self.client),
-            self.verifier,
-        ))
+            encode(&self.verifier),
+        ));
+        result.map_err(|failure| match failure {
+            Failure::Expired => Failure::Refused,
+            other => other,
+        })
     }
 }
 
-const PAGE_START: &str = "<!doctype html><meta name=viewport content=\"width=device-width\">\
-    <title>Spindle</title><body style=\"font:2.5em serif;margin:2em 1em\">";
-
-/// Reads a request up to its empty line and returns the first line. A program on the Kindle that
-/// sends nothing, or one byte at a time, must not keep the browser waiting for long.
-fn request_line(mut stream: &TcpStream) -> io::Result<String> {
-    stream.set_nonblocking(false)?;
-    let (end, mut request) = (Instant::now() + PATIENCE, Vec::new());
-    while !request.windows(4).any(|part| part == b"\r\n\r\n") && request.len() < 8192 {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+/// Puts the script on the drive. A sign-in that was started before stays the same, so a script the
+/// owner has already opened keeps working.
+pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
+    let sign_in = match folder.sign_in().filter(|started| started.client == client) {
+        Some(started) => started,
+        None => {
+            let new = SignIn::new(client)?;
+            clear(folder, drive);
+            folder.save_sign_in(&new)?;
+            new
         }
-        stream.set_read_timeout(Some(left))?;
-        let mut part = [0; 1024];
-        match stream.read(&mut part)? {
-            0 => break,
-            length => request.extend_from_slice(&part[..length]),
-        }
+    };
+    let (path, script) = (drive.join(SCRIPT_NAME), SCRIPT.replace("@LINK@", &sign_in.url()));
+    if fs::read(&path).is_ok_and(|there| there == script.as_bytes()) {
+        return Ok(());
     }
-    let text = String::from_utf8_lossy(&request);
-    Ok(text.lines().next().unwrap_or("").to_owned())
+    let mut file = File::create(path)?;
+    file.write_all(script.as_bytes())?;
+    file.sync_all()
+}
+
+/// The code the script has left on the drive. Anything could have written that file.
+pub fn answer(folder: &Folder, drive: &Path, client: &str) -> Option<(SignIn, String)> {
+    let sign_in = folder.sign_in().filter(|started| started.client == client)?;
+    let mut code = String::new();
+    let file = File::open(drive.join(CODE_NAME)).ok()?;
+    file.take(LONGEST_CODE + 2).read_to_string(&mut code).ok()?;
+    let code = code.trim_end();
+    let plain = code.bytes().all(|b| (0x21..0x7F).contains(&b));
+    (!code.is_empty() && code.len() as u64 <= LONGEST_CODE && plain)
+        .then(|| (sign_in, code.to_owned()))
+}
+
+/// Forgets a sign-in that is finished. macOS may have left a `._` file next to each of ours.
+pub fn clear(folder: &Folder, drive: &Path) {
+    folder.forget_sign_in();
+    for name in [SCRIPT_NAME, CODE_NAME] {
+        let _ = fs::remove_file(drive.join(name));
+        let _ = fs::remove_file(drive.join(format!("._{name}")));
+    }
 }
 
 pub fn refresh(client: &str, token: &str) -> Result<Tokens, Failure> {
@@ -183,7 +156,7 @@ fn request(form: &str) -> Result<Tokens, Failure> {
         token: None,
         body: Some(("application/x-www-form-urlencoded", form)),
     })
-    .map_err(|error| Failure::Network(error.to_string()))?;
+    .map_err(|_| Failure::Network("Spindle can’t reach Spotify.".into()))?;
     tokens(reply.status, &reply.body)
 }
 
@@ -215,23 +188,50 @@ mod tests {
     }
 
     #[test]
-    fn only_our_own_callback_is_accepted() {
-        let sign_in = SignIn::start("client").unwrap();
-        let state = &sign_in.state;
-        let call = |query: String| sign_in.callback(&format!("GET /callback?{query} HTTP/1.1\r\n"));
-        assert_eq!(call(format!("code=a%2Fb&state={state}")), Some(Ok("a/b".into())));
-        assert_eq!(call(format!("error=access_denied&state={state}")), Some(Err(())));
-        assert_eq!(call("code=stolen&state=wrong".into()), None);
-        assert_eq!(call("code=stolen".into()), None);
-        assert_eq!(sign_in.callback("GET /favicon.ico HTTP/1.1"), None);
-        assert!(sign_in.url().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8898%2Fcallback"));
-        assert_ne!(random().unwrap(), random().unwrap());
+    fn the_secret_stays_in_the_private_folder_and_a_started_sign_in_is_kept() {
+        let root = std::env::temp_dir().join(format!("spindle-oauth-{}", std::process::id()));
+        let (folder, drive) = (Folder::open(root.join("home")).unwrap(), root.join("drive"));
+        assert!(offer(&folder, &drive, "client'1").is_err(), "there is no drive");
+        fs::create_dir(&drive).unwrap();
+        offer(&folder, &drive, "client'1").unwrap();
+        let sign_in = folder.sign_in().unwrap();
+        let script = fs::read_to_string(drive.join(SCRIPT_NAME)).unwrap();
+        assert!(!script.contains(&sign_in.verifier) && !script.contains("@LINK@"));
+        assert!(script.contains(&sign_in.state) && script.contains("client_id=client%271&"));
+        assert!(script.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8898%2Fcallback"));
 
-        let mut browser = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
-        write!(browser, "GET /callback?code=c&state={state} HTTP/1.1\r\n\r\n").unwrap();
-        browser.shutdown(std::net::Shutdown::Both).unwrap();
-        let (stream, _) = sign_in.listener.accept().unwrap();
-        assert_eq!(sign_in.answer(&stream), Some(Ok("c".into())), "the browser closed too early");
+        fs::write(drive.join(SCRIPT_NAME), "damaged").unwrap();
+        offer(&folder, &drive, "client'1").unwrap();
+        assert_eq!(fs::read_to_string(drive.join(SCRIPT_NAME)).unwrap(), script);
+        offer(&folder, &drive, "another").unwrap();
+        assert_ne!(folder.sign_in().unwrap().verifier, sign_in.verifier);
+        clear(&folder, &drive);
+        assert_eq!(folder.sign_in(), None);
+        assert_eq!(fs::read_dir(&drive).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_code_from_the_drive_is_checked() {
+        let root = std::env::temp_dir().join(format!("spindle-code-{}", std::process::id()));
+        let (folder, drive) = (Folder::open(root.join("home")).unwrap(), root.join("drive"));
+        fs::create_dir(&drive).unwrap();
+        let read = |text: &[u8]| {
+            fs::write(drive.join(CODE_NAME), text).unwrap();
+            answer(&folder, &drive, "client").map(|(_, code)| code)
+        };
+        assert_eq!(read(b"code"), None, "nobody asked for one");
+        offer(&folder, &drive, "client").unwrap();
+        assert_eq!(read(b"AQ-b_9/x\r\n").as_deref(), Some("AQ-b_9/x"));
+        let longest = "a".repeat(LONGEST_CODE as usize);
+        assert_eq!(read(longest.as_bytes()), Some(longest.clone()));
+        for odd in ["", "\n", "a b", "a\nb", "\u{e9}", "a\0"] {
+            assert_eq!(read(odd.as_bytes()), None, "{odd:?}");
+        }
+        assert_eq!(read(format!("{longest}a").as_bytes()), None);
+        assert_eq!(read(b"\xff\xfe"), None);
+        assert!(answer(&folder, &drive, "another").is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -21,7 +21,7 @@ BUGS = [
     ("app/src/app.rs", "level <= EMPTY_BATTERY && self.sounding()", "false", "unit"),
     ("app/src/app.rs", "now.duration_since(at) >= QUIET_LIMIT", "false", "unit"),
     ("app/src/app.rs", "effects.push(Effect::Pairing(false));", "", "unit"),
-    ("app/src/oauth.rs", 'if value("state")? != self.state {', "if false {", "unit"),
+    ("kindle/Sign in to Spotify.command", "return if ($value{state} // '') ne $state;", "", "the_mac_explains_what_went_wrong"),
     ("app/src/settings.rs", ".mode(0o600)", ".mode(0o644)", "unit"),
     ("app/src/install.rs", "if paths.version().is_some() {", "if true {", "unit"),
     ("app/src/http.rs", "size > MAX_BODY - body.len() as u64", "false", "unit"),
@@ -34,11 +34,15 @@ BUGS = [
     ("app/src/control.rs", "            setsid();\n", "", "music_goes_on_while_reading"),
     ("app/src/main.rs", "    restore(folder)\n}\n\nfn main", "    Ok(())\n}\n\nfn main", "music_goes_on_while_reading"),
     # The same mistakes as in the models, made in the program.
-    ("app/src/app.rs", " || (!self.visible && self.setup == Setup::Done)", "", "unit"),
+    ("app/src/app.rs", " || (!self.visible && matches!(self.setup, Setup::Done | Setup::SignIn))", "", "unit"),
     ("app/src/app.rs", "if sounds && !self.active", "if false && !self.active", "unit"),
     ("app/src/app.rs", "self.playing_there = playback == Playback::Playing;", "", "unit"),
     ("app/src/spotify.rs", "            self.unsaved = true;\n", "", "unit"),
-    ("app/src/oauth.rs", "let _ = write!(\n            &mut &*stream,", "stream.peek(&mut [0]).ok().filter(|size| *size > 0)?;\n        let _ = write!(\n            &mut &*stream,", "unit"),
+    ("app/src/app.rs", "self.setup == Setup::SignIn && !before && self.sounding()", "false && !before", "unit"),
+    ("app/src/spotify.rs", "        if !http::reachable() {\n            return;\n        }\n", "", "a_code_waits_for_the_connection"),
+    ("app/src/spotify.rs", "            Err(Failure::Expired) => return Err(self.ask_again()),\n            result => result?,", "            _ if self.refused => return Err(self.ask_again()),\n            result => result?,", "a_code_that_was_used_does_no_harm"),
+    ("app/src/run.rs", "        if !http::reachable() {\n            return Ok(Some(Setup::Unreachable));\n        }\n", "", "the_download_waits_for_wifi"),
+    ("kindle/Sign in to Spotify.command", "        alarm 3;\n", "", "the_mac_explains_what_went_wrong"),
     ("app/src/audio.rs", "STUCK.as_millis() as i32", "-1", "stuck_sound_system"),
     ("app/src/audio.rs", "timed_out(&error) => {\n                sink = None;", "timed_out(&error) => {", "reading_costs_little"),
     ("app/src/engine.rs", "        let _ = child.kill();\n        child.wait().ok()?.code()", "        None", "unit"),
@@ -74,6 +78,8 @@ def attempt(number, bug, folder):
     if text.count(original) != 1:
         return f"BROKEN  bug {number}: {file} no longer has exactly one: {original!r}"
     path.write_text(text.replace(original, planted))
+    # Cargo looks for files outside the package in the original folder and would see no change.
+    (copy / "app/src/oauth.rs").touch()
     shutil.copytree(folder / "seed", copy / "target", symlinks=True)
     environment = {**os.environ, "CARGO_TARGET_DIR": str(copy / "target"), "RUSTFLAGS": "-Awarnings",
                    "CARGO_BUILD_JOBS": "2"}

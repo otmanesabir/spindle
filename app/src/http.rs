@@ -264,22 +264,6 @@ pub fn encode(text: &str) -> String {
     })
 }
 
-pub fn decode(text: &str) -> Option<String> {
-    let mut out = Vec::new();
-    let mut bytes = text.bytes();
-    while let Some(byte) = bytes.next() {
-        out.push(match byte {
-            b'+' => b' ',
-            b'%' => {
-                let mut digit = || (bytes.next()? as char).to_digit(16);
-                (digit()? * 16 + digit()?) as u8
-            }
-            other => other,
-        });
-    }
-    String::from_utf8(out).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -330,11 +314,9 @@ mod tests {
     }
 
     #[test]
-    fn encoding_round_trips() {
+    fn everything_unusual_is_encoded() {
         let text = "a b&c=d/é+%";
         assert_eq!(encode(text), "a%20b%26c%3Dd%2F%C3%A9%2B%25");
-        assert_eq!(decode(&encode(text)).as_deref(), Some(text));
-        assert_eq!(decode("%4"), None);
     }
 
     #[test]

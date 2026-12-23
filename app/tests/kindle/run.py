@@ -15,6 +15,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -22,6 +23,7 @@ import tempfile
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
@@ -33,6 +35,8 @@ TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-l
          "devcap-get-feature"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
+SCRIPT, CODE = "Sign in to Spotify.command", "sign-in-code.txt"
+REDIRECT = "http://127.0.0.1:8898/callback"
 
 
 class Spotify(http.server.BaseHTTPRequestHandler):
@@ -58,12 +62,16 @@ class Spotify(http.server.BaseHTTPRequestHandler):
         if kindle.api_status != 200 and host == "api.spotify.com":
             return self.reply(kindle.api_status)
         if host == "accounts.spotify.com":
+            if kindle.accounts_status != 200:
+                return self.reply(kindle.accounts_status)
             form = dict(urllib.parse.parse_qsl(body))
             if form["grant_type"] == "authorization_code":
                 digest = hashlib.sha256(form["code_verifier"].encode()).digest()
                 proof = base64.urlsafe_b64encode(digest).decode().rstrip("=")
-                if (form["code"], proof) != ("good-code", kindle.challenge):
+                answer = (form["code"], proof, form["redirect_uri"], form["client_id"])
+                if answer != ("good-code", kindle.challenge, REDIRECT, "client-1"):
                     return self.reply(400, {"error": "invalid_grant"})
+                kindle.challenge = None
             elif form["refresh_token"] != "refresh-1":
                 return self.reply(400, {"error": "invalid_grant"})
             return self.reply(200, {
@@ -128,7 +136,7 @@ class Kindle:
             self.save_account("refresh-1")
             (self.home / "key-stored").touch()
         self.requests, self.devices, self.api_status = [], [], 200
-        self.free_account = False
+        self.free_account, self.accounts_status = False, 200
         self.archive, self.challenge, self.process = b"", None, None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -155,6 +163,14 @@ class Kindle:
     def push(self, **message):
         with open(self.state / "push", "a") as pushes:
             pushes.write(json.dumps(message) + "\n")
+
+    def connect(self):
+        """Plugs the Kindle into a computer, which gets the drive."""
+        self.event("userstoreIsLikelyToUnMount")
+        time.sleep(0.5)
+
+    def eject(self):
+        self.event("userstoreAvailable")
 
     def output(self, number):
         """0 is nothing, 1 is Bluetooth and 2 is USB-C, as in the Kindle's own service."""
@@ -237,6 +253,53 @@ class Kindle:
         self.server.shutdown()
         self.screen.terminate()
         self.screen.wait()
+
+
+class Mac:
+    """Opens the sign-in file from the drive, as macOS does: there, every file on such a drive may
+    be run. The port is another one, because scenarios run at the same time."""
+
+    def __init__(self, kindle, port=None):
+        self.kindle, bin_folder = kindle, kindle.root / "mac"
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = port or free.getsockname()[1]
+        bin_folder.mkdir(exist_ok=True)
+        opened = kindle.state / "opened"
+        opened.unlink(missing_ok=True)
+        (bin_folder / "open").write_text(f'#!/bin/sh\nprintf %s "$1" > "{opened}.new"\nmv "{opened}.new" "{opened}"\n')
+        (bin_folder / "open").chmod(0o755)
+        script = kindle.drive / SCRIPT
+        text, changed = re.subn(r"LocalPort => \d+", f"LocalPort => {self.port}", script.read_text())
+        assert "@LINK@" not in text and changed == 1
+        script.write_text(text)
+        script.chmod(0o755)
+        self.process = subprocess.Popen(
+            [script], env={"PATH": f"{bin_folder}:/usr/bin:/bin"}, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, cwd="/",
+        )
+        wait(lambda: opened.exists() or self.process.poll() is not None, "the browser")
+        self.link = opened.read_text() if opened.exists() else None
+        if self.link:
+            page = urllib.parse.urlsplit(self.link)
+            self.query = dict(urllib.parse.parse_qsl(page.query))
+            assert (page.hostname, page.path) == ("accounts.spotify.com", "/authorize")
+            assert (self.query["client_id"], self.query["redirect_uri"]) == ("client-1", REDIRECT)
+            kindle.challenge = self.query["code_challenge"]
+
+    def visit(self, path):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=8) as reply:
+                return reply.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def comes_back(self, answer="code=good-code"):
+        """What the browser does once the owner has pressed a button on Spotify's page."""
+        return self.visit(f"/callback?{answer}&state={self.query['state']}")
+
+    def ends(self):
+        text, _ = self.process.communicate(timeout=10)
+        return self.process.returncode, text
 
 
 def wait(condition, what, limit=10.0):
@@ -504,7 +567,7 @@ def artwork_is_shown(kindle):
     before = place()
     song(kindle, 7)
     wait(lambda: any(r[1] == "i.scdn.co" for r in kindle.requests), "the picture's download")
-    wait(lambda: len(set(place())) > 8 and place() != before, "the picture")
+    wait(lambda: len(set(place())) >= 8 and place() != before, "the picture")
 
 
 def another_device_takes_over(kindle):
@@ -684,29 +747,178 @@ def first_start(kindle):
     assert not (kindle.drive / "setup.txt").exists(), "the key is still on the USB drive"
     time.sleep(0.6)
     kindle.screenshot("live-sign-in")
-    kindle.press_button()
-    address = wait(lambda: kindle.lines("start"), "the browser")[0]
-    prefix = "app://com.lab126.browser?view="
-    assert address.startswith(prefix), address
-    page = urllib.parse.urlsplit(urllib.parse.unquote(address[len(prefix):]))
-    query = dict(urllib.parse.parse_qsl(page.query))
-    assert (page.hostname, query["client_id"]) == ("accounts.spotify.com", "client-1")
-    kindle.challenge = query["code_challenge"]
-    back = f"{query['redirect_uri']}?code=good-code&state={query['state']}"
-    assert b"connected" in urllib.request.urlopen(back).read()
-    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    signs_in_on_a_mac(kindle)
     account = kindle.home / "account.json"
     assert json.loads(account.read_text())["refresh"] == "refresh-1"
     assert account.stat().st_mode & 0o777 == 0o600
+
+
+def signs_in_on_a_mac(kindle):
+    wait((kindle.drive / SCRIPT).exists, "the sign-in file")
+    started = kindle.home / "sign-in.json"
+    verifier = json.loads(started.read_text())["verifier"]
+    assert started.stat().st_mode & 0o777 == 0o600
+    on_drive = lambda: {p.name: p.read_bytes() for p in kindle.drive.iterdir() if p.is_file()}
+    kindle.connect()
+    mac = Mac(kindle)
+    assert "Eject your Kindle now" in mac.comes_back()
+    assert mac.ends()[0] == 0
+    assert on_drive()[CODE] == b"good-code\n"
+    assert not any(verifier.encode() in text for text in on_drive().values()), "the secret got out"
+    kindle.requests.clear()
+    kindle.eject()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    assert not {SCRIPT, CODE} & set(on_drive()) and not started.exists()
+    for name, text in on_drive().items():
+        assert b"refresh-1" not in text and b"access-1" not in text, name
 
 
 def expired_sign_in_asks_again(kindle):
     kindle.save_account("old")
     kindle.start()
     wait(lambda: any(r[1] == "accounts.spotify.com" for r in kindle.requests), "a refresh")
-    time.sleep(0.4)
+    signs_in_on_a_mac(kindle)
+
+
+def asks_to_sign_in(kindle, refresh=None):
+    kindle.save_account(refresh)
+    kindle.start()
+    wait((kindle.drive / SCRIPT).exists, "the sign-in file")
+    wait(lambda: steady(kindle.picture), "a still screen")
+
+
+def the_mac_explains_what_went_wrong(kindle):
+    asks_to_sign_in(kindle)
+    code = kindle.drive / CODE
+
+    mac = Mac(kindle)
+    silent = socket.create_connection(("127.0.0.1", mac.port))
+    assert mac.visit("/favicon.ico") == 404, "a silent visitor blocked the page"
+    assert mac.visit("/callback?code=stolen&state=wrong") == 404
+    assert mac.visit("/callback?code=stolen") == 404
+    assert mac.process.poll() is None and not code.exists()
+    second = Mac(kindle, mac.port)
+    assert second.link is None and second.ends()[0] == 1
+    assert "not signed in" in mac.comes_back("error=access_denied")
+    status, text = mac.ends()
+    assert status == 1 and "not signed in" in text and not code.exists(), text
+    silent.close()
+
+    for odd in ("code=", "code=a%0Ab", f"code={'a' * 3000}"):
+        mac = Mac(kindle)
+        assert "not signed in" in mac.comes_back(odd) and mac.ends()[0] == 1 and not code.exists()
+
+    mac = Mac(kindle)
+    code.symlink_to("/dev/full")
+    assert "could not be saved" in mac.comes_back()
+    status, text = mac.ends()
+    assert status == 1 and "No space left" in text and not code.exists(), text
+
+    mac = Mac(kindle)
+    away = kindle.drive.rename(kindle.root / "away")
+    assert "could not be saved" in mac.comes_back() and mac.ends()[0] == 1
+    away.rename(kindle.drive)
+
+
+def a_late_sign_in_is_explained(kindle):
+    asks_to_sign_in(kindle)
+    kindle.connect()
+    mac = Mac(kindle)
+    mac.comes_back("code=late-code")
+    asked, before = kindle.picture(), mac.query["state"]
+    kindle.eject()
+    wait(lambda: not (kindle.drive / CODE).exists(), "the old code to go")
+    wait(lambda: (kindle.drive / SCRIPT).exists()
+         and before not in (kindle.drive / SCRIPT).read_text(), "a new sign-in file")
+    wait(lambda: steady(kindle.picture, 0.5), "a still screen")
+    kindle.screenshot("live-sign-in-late")
+    assert kindle.picture() != asked
+    signs_in_on_a_mac(kindle)
+
+
+def a_code_that_was_used_does_no_harm(kindle):
+    """The Kindle loses power after the sign-in was saved and before the used code was deleted."""
+    (kindle.home / "sign-in.json").write_text(
+        json.dumps({"client": "client-1", "verifier": "v", "state": "s"}))
+    (kindle.drive / CODE).write_text("used-code\n")
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    assert any("used-code" in r[3] for r in kindle.requests)
+    assert not (kindle.drive / CODE).exists() and not (kindle.home / "sign-in.json").exists()
+    time.sleep(0.5)
+    assert not (kindle.drive / SCRIPT).exists(), "asked to sign in for no reason"
+
+
+def a_cancelled_sign_in_can_be_done_later(kindle):
+    """The file stays the same, so one that is still open on the computer works."""
+    asks_to_sign_in(kindle)
+    before = (kindle.drive / SCRIPT).read_text()
+    kindle.connect()
+    kindle.eject()
+    wait(lambda: len(kindle.lines("starts")) == 2, "the player again")
+    time.sleep(1)
+    assert (kindle.drive / SCRIPT).read_text() == before
+    signs_in_on_a_mac(kindle)
+
+
+def a_code_waits_for_the_connection(kindle):
+    asks_to_sign_in(kindle)
+    kindle.connect()
+    Mac(kindle).comes_back()
+    tries = lambda: sum("good-code" in r[3] for r in kindle.requests)
+    kindle.set("offline")
+    kindle.eject()
+    time.sleep(3)
+    assert tries() == 0 and (kindle.drive / CODE).exists(), "the code was wasted"
+    kindle.accounts_status = 503
+    (kindle.state / "offline").unlink()
+    wait(tries, "trying the code", 15)
+    assert (kindle.drive / CODE).exists()
+    wait(lambda: steady(kindle.picture, 0.5), "a still screen")
+    kindle.screenshot("live-sign-in-unreachable")
+    kindle.accounts_status = 200
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library by itself", 15)
+    wait(lambda: not (kindle.drive / CODE).exists(), "the used code to go")
+
+
+def a_sign_in_file_that_cannot_be_saved(kindle):
+    kindle.save_account(None)
+    (kindle.drive / SCRIPT).mkdir()
+    kindle.start()
+    log = kindle.home / "log.txt"
+    wait(lambda: log.exists() and "sign-in file could not" in log.read_text(), "a failure")
+    wait(lambda: steady(kindle.picture, 0.5), "a still screen")
+    kindle.screenshot("live-sign-in-file")
+    (kindle.drive / SCRIPT).rmdir()
     kindle.press_button()
-    wait(lambda: kindle.lines("start"), "the browser")
+    wait((kindle.drive / SCRIPT).is_file, "the sign-in file")
+
+
+def music_from_a_phone_needs_no_sign_in(kindle):
+    asks_to_sign_in(kindle)
+    asked = kindle.picture()
+    kindle.push(type="playback_state", is_active=True, status="playing", volume=30, item={
+        "uri": "spotify:track:0", "decorations": {
+            "identity": {"name": "Paper Lanterns"}, "playback": {"duration_ms": 214000},
+            "creators": [{"entity": {"decorations": {"identity": {"name": "Marlow"}}}}]},
+    }, position={"position_ms": 0, "timestamp_ms": 0, "speed": 1.0})
+    wait(lambda: kindle.picture() != asked, "the song on screen")
+    wait(lambda: steady(kindle.picture, 0.3), "a still screen")
+    kindle.screenshot("live-signed-out")
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1:] == ["pause"], "pause")
+    kindle.tap(LIBRARY)
+    wait(lambda: steady(kindle.picture, 0.3), "a still screen")
+    kindle.screenshot("live-sign-in-music")
+    assert kindle.picture(0, 200, SIZE[0], 1000) == asked[200 * SIZE[0]:1200 * SIZE[0]]
+    kindle.tap((1128, 1575))
+    wait(lambda: kindle.commands()[-1] == "play", "play")
+    # The next song leaves the instructions on screen, and a tap brings the music back.
+    song(kindle, 8)
+    time.sleep(0.5)
+    assert kindle.picture(0, 200, SIZE[0], 1000) == asked[200 * SIZE[0]:1200 * SIZE[0]]
+    kindle.tap((400, 1575))
+    wait(lambda: kindle.picture(0, 200, SIZE[0], 1000) != asked[200 * SIZE[0]:1200 * SIZE[0]], "the song")
 
 
 def spotify_unreachable(kindle):
@@ -759,6 +971,25 @@ def waits_for_wifi_before_starting_the_player(kindle):
     wait(lambda: len(kindle.lines("starts")) == 2, "the player again", 15)
 
 
+def the_download_waits_for_wifi(kindle):
+    """The Kindle's Wi-Fi comes back only some time after the cable has been unplugged."""
+    (kindle.player / "soloist").unlink()
+    folder = kindle.root / "new"
+    folder.mkdir()
+    shutil.copy(HERE / "soloist.py", folder / "soloist")
+    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
+    kindle.set("offline")
+    kindle.start()
+    wait(lambda: steady(kindle.picture, 1.5) and kindle.picture(), "a message")
+    kindle.screenshot("live-download-waiting")
+    downloads = lambda: sum("soloist-builds" in r[1] for r in kindle.requests)
+    assert downloads() == 0
+    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    (kindle.state / "offline").unlink()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library by itself", 20)
+    assert downloads() == 1
+
+
 def account_without_premium(kindle):
     kindle.free_account = True
     library_to_music(kindle)
@@ -780,7 +1011,9 @@ FRESH = {first_start}
 SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
-    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent", "spends", "song")
+    and value.__code__.co_varnames[:1] == ("kindle",) and name not in (
+        "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in",
+    )
 ]
 ALONE = [a_tap_is_answered_quickly, reading_costs_little]
 

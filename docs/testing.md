@@ -11,7 +11,7 @@ Spindle has **not** run on a real Kindle yet.
 | Everything with a state or shared memory | `make models`, see below | Pass |
 | Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
 | What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 45 wake-ups a second, the same behind a book |
-| The tests themselves | `tests/planted.py` plants 34 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 41 bugs, one at a time | Every bug is noticed |
 | Install, update, uninstall, full storage, damaged copy | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | Spotify's player starts with the packaged C library | Emulated ARM, on a Linux 4.9 kernel like the Kindle's | Pass, up to waiting for pairing |
 
@@ -27,7 +27,7 @@ and the TLC checker visits every state it can reach.
 | `Changes` | What Spindle switches on, and putting it back after a crash at any moment |
 | `Player` | Starting, restarting and stopping Spotify's player |
 | `Sink` | The Kindle's sound program refusing, ending or hanging |
-| `SignIn` | The sign-in page, and keeping a sign-in that Spotify replaces |
+| `SignIn` | Signing in through the drive, and keeping a sign-in that Spotify replaces |
 | `BridgeObjects` | Memory shared with Spotify's player: who frees what, and when |
 | `BridgeSound` | Sound that is queued, paused, flushed or running out |
 | `Installer` | Installing, updating and removing, with the power lost at any moment |
@@ -40,4 +40,5 @@ listed in a `.survivors` file with the reason. The other models are matched to t
 reading, and by the planted bugs that make the same mistakes there.
 
 Only a real Kindle can show: sound over Bluetooth and USB-C, how the screen looks and how fast it reacts,
-sleep and the closed cover, the sign-in page in its browser, battery use, and Wi-Fi interruptions.
+sleep and the closed cover, battery use, and Wi-Fi interruptions.
+The sign-in file has been run on Linux with a stand-in for Spotify, never on a Mac.

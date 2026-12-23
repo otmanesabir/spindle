@@ -23,7 +23,9 @@ ARM build in an emulator. Do not count on it until this line changes.
 1. Unzip `spindle-kindle.zip` and copy both folders inside it to your Kindle over USB.
 2. Open `spindle/setup.txt` on your Kindle, follow its two steps and save it.
 3. Eject the Kindle and tap **Spindle** in your library.
-4. Choose **Spindle** once in the Spotify app on your phone, then sign in on the Kindle.
+4. Choose **Spindle** once in the Spotify app on your phone. Music you pick there plays now.
+5. To see your library on the Kindle, sign in: connect it to a Mac and open
+   `spindle/Sign in to Spotify`. Press Agree on Spotify's page and eject the Kindle.
 
 To remove it, copy `spindle/Uninstall Spindle.sh` into `documents` and tap it. This deletes
 Spindle, Spotify's player and your sign-in, and nothing else.

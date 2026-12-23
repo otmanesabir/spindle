@@ -130,7 +130,9 @@ fn explore_playback() {
 }
 
 fn message(app: &App) -> &'static str {
-    let View::Notice(notice) = &app.model.view else { return "library" };
+    let View::Notice(notice) = &app.model.view else {
+        return if app.model.view == View::Playing { "playing" } else { "library" };
+    };
     match notice.title.as_str() {
         "Finish setup on your computer" => "keys",
         "Getting Spotify’s player" => "download",
@@ -140,7 +142,8 @@ fn message(app: &App) -> &'static str {
         "Waiting for Spotify" => "unreachable",
         "Choose Spindle in Spotify" => "pairing",
         "Sign in to see your library" => "signin",
-        "Sign-in didn’t finish" => "sign-in failed",
+        "Sign-in didn’t finish" => "sign-in refused",
+        "The sign-in file couldn’t be saved" => "no sign-in file",
         "Spotify’s player keeps stopping" => "broken",
         "Connected to a computer" => "computer",
         "Report saved" => "report saved",
@@ -166,17 +169,42 @@ const SETUP: &[Step] = &[
         player(app, *now, engine::Event::Account { paired: false, active: false })
     }),
     ("paired", |app, now| {
-        player(app, *now, engine::Event::Account { paired: true, active: false })
+        let active = app.active;
+        player(app, *now, engine::Event::Account { paired: true, active })
     }),
     ("expired", |app, now| player(app, *now, engine::Event::Expired)),
     ("unreachable", |app, now| player(app, *now, engine::Event::Unreachable)),
+    ("waits for spotify", |app, now| event(app, *now, Event::Setup(Setup::Unreachable))),
+    ("spotify is back", |app, now| event(app, *now, Event::Reachable { update: false })),
+    ("back for the update", |app, now| event(app, *now, Event::Reachable { update: true })),
     ("broken", |app, now| player(app, *now, engine::Event::Broken)),
     ("sign-in expired", |app, now| {
         event(app, *now, Event::Shelf(Shelf::Playlists, Err(Failure::Expired)))
     }),
-    ("signed in", |app, now| event(app, *now, Event::SignedIn(Ok(())))),
-    ("sign-in fails", |app, now| {
-        event(app, *now, Event::SignedIn(Err(Failure::Network("cancelled".into()))))
+    ("sign-in refused", |app, now| {
+        event(app, *now, Event::Shelf(Shelf::Playlists, Err(Failure::Refused)))
+    }),
+    ("sign-in file saved", |app, now| event(app, *now, Event::SignInReady(true))),
+    ("no sign-in file", |app, now| event(app, *now, Event::SignInReady(false))),
+    ("music starts", |app, now| {
+        player(app, *now, engine::Event::Track(Some(Track::default())));
+        player(app, *now, engine::Event::Active(true));
+        player(app, *now, engine::Event::Playback(Playback::Playing))
+    }),
+    ("next song", |app, now| {
+        app.sounding().then(|| player(app, *now, engine::Event::Playback(Playback::Playing)))?
+    }),
+    ("music stops", |app, now| {
+        app.sounding().then(|| player(app, *now, engine::Event::Playback(Playback::Paused)))?
+    }),
+    ("tap music", |app, now| {
+        let shown = app.model.signed_out && app.model.view != View::Playing;
+        (shown && app.model.player.track.is_some())
+            .then(|| app.act(Action::Show(View::Playing), *now))
+    }),
+    ("tap library", |app, now| {
+        let library = View::Library { shelf: Shelf::Playlists, page: 0 };
+        (app.model.view == View::Playing).then(|| app.act(Action::Show(library), *now))
     }),
     ("computer connected", |app, now| {
         event(app, *now, Event::Kindle(kindle::Event::Computer(true)))
@@ -194,7 +222,13 @@ fn setup(app: &App, _: Instant) -> String {
         Setup::Failed(_) => "failed".into(),
         stage => format!("{stage:?}").to_lowercase(),
     };
-    format!("ports={} screen={} stage={stage}", app.setup == Setup::Pairing, message(app))
+    format!(
+        "ports={} screen={} song={} sounds={} stage={stage}",
+        app.setup == Setup::Pairing,
+        message(app),
+        app.model.player.track.is_some(),
+        app.sounding(),
+    )
 }
 
 #[test]

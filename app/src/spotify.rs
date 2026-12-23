@@ -3,9 +3,10 @@
 use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
 use crate::model::{Collection, Shelf, Track};
-use crate::oauth::{self, Failure, Tokens};
+use crate::oauth::{self, Failure, SignIn, Tokens};
 use crate::report::note;
 use crate::settings::{Account, Folder};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const API: &str = "https://api.spotify.com/v1";
@@ -19,6 +20,11 @@ pub struct Spotify {
     access: Option<(String, Instant)>,
     /// The account has changed since it was last written down.
     unsaved: bool,
+    drive: PathBuf,
+    /// What the owner brought back from Spotify's page, until it has been traded for a sign-in.
+    answer: Option<(SignIn, String)>,
+    /// That was not accepted, and it is not known yet whether an earlier sign-in still works.
+    refused: bool,
 }
 
 fn unexpected(status: u16, body: &[u8]) -> Failure {
@@ -35,17 +41,52 @@ fn unexpected(status: u16, body: &[u8]) -> Failure {
 }
 
 impl Spotify {
-    pub fn new(folder: Folder, account: Account) -> Self {
-        Self { folder, account, access: None, unsaved: false }
+    pub fn new(folder: Folder, drive: PathBuf, account: Account) -> Self {
+        let answer = oauth::answer(&folder, &drive, &account.client);
+        Self { folder, account, access: None, unsaved: false, drive, answer, refused: false }
     }
 
-    pub fn signed_in(&mut self, tokens: Tokens) -> std::io::Result<()> {
-        self.keep(tokens)
+    /// Prepares a sign-in on the owner's computer.
+    pub fn offer_sign_in(&self) -> std::io::Result<()> {
+        oauth::offer(&self.folder, &self.drive, &self.account.client)
+    }
+
+    /// The code from the computer is only good for a few minutes, so this does not wait for the
+    /// first request. Returns false if Spotify could not be reached and it has to be tried again.
+    pub fn finish_sign_in(&mut self) -> bool {
+        self.redeem();
+        self.answer.is_none()
+    }
+
+    fn redeem(&mut self) {
+        let Some((sign_in, code)) = &self.answer else { return };
+        // A code works once, so it is not sent into a connection that is only coming up.
+        if !http::reachable() {
+            return;
+        }
+        match sign_in.redeem(code) {
+            Err(Failure::Network(_)) => return,
+            Err(_) => {
+                note("the sign-in code was refused");
+                self.refused = true;
+            }
+            Ok(tokens) => {
+                note("signed in");
+                self.keep(tokens);
+            }
+        }
+        self.answer = None;
+        oauth::clear(&self.folder, &self.drive);
+    }
+
+    /// No sign-in works. This says why, if the owner has just tried.
+    fn ask_again(&mut self) -> Failure {
+        if std::mem::take(&mut self.refused) { Failure::Refused } else { Failure::Expired }
     }
 
     /// Spotify may stop accepting the old sign-in as soon as it hands out a new one, so the new
     /// one is used from now on and saving it is tried again until it works.
-    fn keep(&mut self, tokens: Tokens) -> std::io::Result<()> {
+    fn keep(&mut self, tokens: Tokens) {
         let margin = Duration::from_secs(60);
         let until = Instant::now() + tokens.lifetime.saturating_sub(margin);
         self.access = Some((tokens.access, until));
@@ -53,7 +94,9 @@ impl Spotify {
             self.account.refresh = tokens.refresh;
             self.unsaved = true;
         }
-        self.save()
+        if let Err(error) = self.save() {
+            note(&format!("the sign-in could not be saved yet: {error}"));
+        }
     }
 
     fn save(&mut self) -> std::io::Result<()> {
@@ -66,17 +109,23 @@ impl Spotify {
 
     fn token(&mut self) -> Result<String, Failure> {
         let _ = self.save();
+        self.redeem();
+        if self.answer.is_some() {
+            return Err(Failure::Network("Spindle can’t reach Spotify.".into()));
+        }
         if let Some((token, until)) = &self.access
             && Instant::now() < *until
         {
             return Ok(token.clone());
         }
-        let refresh = self.account.refresh.as_deref().ok_or(Failure::Expired)?;
-        let tokens = oauth::refresh(&self.account.client, refresh)?;
+        let Some(refresh) = self.account.refresh.as_deref() else { return Err(self.ask_again()) };
+        let tokens = match oauth::refresh(&self.account.client, refresh) {
+            Err(Failure::Expired) => return Err(self.ask_again()),
+            result => result?,
+        };
+        self.refused = false;
         let access = tokens.access.clone();
-        if let Err(error) = self.keep(tokens) {
-            note(&format!("the sign-in could not be saved yet: {error}"));
-        }
+        self.keep(tokens);
         Ok(access)
     }
 
@@ -237,7 +286,7 @@ mod tests {
     fn an_account_without_premium_is_told_so() {
         let said = |body: &[u8]| match unexpected(403, body) {
             Failure::Network(reason) => reason,
-            Failure::Expired => panic!(),
+            _ => panic!(),
         };
         assert!(
             said(br#"{"error":{"status":403,"reason":"PREMIUM_REQUIRED"}}"#).contains("Premium")
@@ -251,14 +300,15 @@ mod tests {
         let path = std::env::temp_dir().join(format!("spindle-unsaved-{}", std::process::id()));
         let folder = Folder::open(&path).unwrap();
         let account = Account { client: "client".into(), refresh: Some("old".into()) };
-        let mut spotify = Spotify::new(folder, account);
+        let mut spotify = Spotify::new(folder, path.join("drive"), account);
         std::fs::remove_dir(&path).unwrap();
         let tokens = Tokens {
             access: "access".into(),
             refresh: Some("new".into()),
             lifetime: Duration::from_secs(3600),
         };
-        assert!(spotify.keep(tokens).is_err());
+        spotify.keep(tokens);
+        assert!(spotify.unsaved);
         let folder = Folder::open(&path).unwrap();
         assert_eq!(spotify.token().ok().as_deref(), Some("access"));
         assert_eq!(folder.account().unwrap().refresh.as_deref(), Some("new"));

@@ -7,7 +7,7 @@ use crate::engine::{self, DEVICE_NAME, Engine, Paths};
 use crate::http::{self, Method, Request};
 use crate::kindle::{self, Changes, Watcher};
 use crate::model::{Action, View};
-use crate::oauth::{Failure, SignIn};
+use crate::oauth::Failure;
 use crate::report::note;
 use crate::settings::{self, Account, Folder};
 use crate::spotify::Spotify;
@@ -27,8 +27,9 @@ use std::time::{Duration, Instant};
 
 /// The Kindle's window manager reads this: an application window without any toolbar.
 const TITLE: &str = "L:A_N:application_PC:N_ID:com.github.otmanesabir.spindle";
-const SIGN_IN_LIMIT: Duration = Duration::from_secs(600);
 const BATTERY_EVERY: Duration = Duration::from_secs(180);
+/// How often Spindle looks whether Spotify can be reached again.
+const NEXT_TRY: Duration = Duration::from_secs(5);
 const FLASH: Duration = Duration::from_millis(120);
 
 enum Message {
@@ -74,8 +75,6 @@ struct Shared {
     engine: Mutex<Option<Arc<Engine>>>,
     spotify: Mutex<Option<Spotify>>,
     changes: Mutex<Changes>,
-    /// The sign-in page, while one is waiting to be used.
-    sign_in: Mutex<Option<String>>,
     /// Counts the players started, so nothing an earlier one still says is taken for the new one.
     player: AtomicU32,
     events: Sender<Message>,
@@ -123,7 +122,6 @@ pub fn run(places: Places) -> io::Result<()> {
         engine: Mutex::default(),
         spotify: Mutex::default(),
         changes: Mutex::new(changes),
-        sign_in: Mutex::default(),
         player: AtomicU32::new(0),
         events: events.clone(),
     });
@@ -401,9 +399,15 @@ impl Runner {
                 }
                 Effect::SetUp => self.library.run(move || shared.send(set_up(&shared, false))),
                 Effect::Update => self.library.run(move || shared.send(set_up(&shared, true))),
-                Effect::SignIn => {
-                    thread::spawn(move || sign_in(&shared));
-                }
+                Effect::SignIn => self.library.run(move || {
+                    let offered =
+                        shared.spotify.lock().unwrap().as_ref().map(Spotify::offer_sign_in);
+                    let ready = matches!(offered, Some(Ok(())));
+                    if !ready {
+                        note("the sign-in file could not be written");
+                    }
+                    shared.send(Event::SignInReady(ready));
+                }),
                 Effect::SaveReport => self.device.run(move || {
                     let places = &shared.places;
                     let saved = report::save(&places.drive, &places.paths).is_ok();
@@ -476,15 +480,21 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
     }
     let next = prepare(shared, update).unwrap_or_else(|error| {
         note(&format!("setup: {:?}", error.kind()));
-        Some(Setup::Failed(error.to_string()))
+        Some(Setup::Failed(explain(&error)))
     });
     if let Some(next) = next {
+        if next == Setup::Unreachable {
+            once_reachable(shared, player, move |shared| {
+                shared.send(Event::Reachable { update });
+                true
+            });
+        }
         return Event::Setup(next);
     }
     let (events, received) = channel();
     match Engine::start(shared.places.paths.clone(), events) {
         Ok(engine) => *shared.engine.lock().unwrap() = Some(engine),
-        Err(error) => return Event::Setup(Setup::Failed(error.to_string())),
+        Err(error) => return Event::Setup(Setup::Failed(explain(&error))),
     }
     let forward = shared.clone();
     thread::spawn(move || {
@@ -502,7 +512,46 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
             let _ = forward.events.send(Message::Engine(player, event));
         }
     });
+    let finish = |shared: &Shared| {
+        shared.spotify.lock().unwrap().as_mut().is_none_or(Spotify::finish_sign_in)
+    };
+    if !finish(shared) {
+        once_reachable(shared, player, move |shared| {
+            let finished = finish(shared);
+            if finished {
+                shared.send(Event::SignedIn);
+            }
+            finished
+        });
+    }
     Event::Setup(Setup::Starting)
+}
+
+/// Tries something until it works, unless the player it is for has been replaced.
+fn once_reachable(
+    shared: &Arc<Shared>,
+    player: u32,
+    job: impl Fn(&Shared) -> bool + Send + 'static,
+) {
+    let shared = shared.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(NEXT_TRY);
+            let reachable = http::reachable();
+            if shared.player.load(SeqCst) != player || (reachable && job(&shared)) {
+                return;
+            }
+        }
+    });
+}
+
+/// Our own errors are written for the owner. The system's are not.
+fn explain(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::StorageFull => "Your Kindle is full. Free some space first.".into(),
+        io::ErrorKind::Other if error.get_ref().is_some() => error.to_string(),
+        _ => "A file could not be read or saved on your Kindle.".into(),
+    }
 }
 
 fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
@@ -521,8 +570,13 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
         return Ok(Some(Setup::Keys));
     }
     if update || paths.version().is_none() {
+        if !http::reachable() {
+            return Ok(Some(Setup::Unreachable));
+        }
         shared.send(Event::Setup(Setup::Download));
-        install::fetch(paths)?;
+        if let Err(error) = install::fetch(paths) {
+            return if http::reachable() { Err(error) } else { Ok(Some(Setup::Unreachable)) };
+        }
         note("player downloaded");
     }
     if let Some(key) = &setup.key {
@@ -535,34 +589,8 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
         std::fs::write(&stored, "")?;
         settings::clear_setup(&file)?;
     }
-    *shared.spotify.lock().unwrap() = Some(Spotify::new(folder.clone(), account));
+    *shared.spotify.lock().unwrap() = Some(Spotify::new(folder.clone(), drive.clone(), account));
     Ok(None)
-}
-
-fn sign_in(shared: &Shared) {
-    let Some(account) = shared.places.folder.account() else { return };
-    // The lock is kept until the page is served, so a second tap finds it instead of failing.
-    let mut waiting = shared.sign_in.lock().unwrap();
-    if let Some(url) = &*waiting {
-        kindle::open_browser(url);
-        return;
-    }
-    let page = SignIn::start(&account.client).map_err(|e| Failure::Network(e.to_string()));
-    *waiting = page.as_ref().ok().map(SignIn::url);
-    drop(waiting);
-    let result = page.and_then(|page| match kindle::open_browser(&page.url()) {
-        true => page.wait(SIGN_IN_LIMIT),
-        false => Err(Failure::Network("The Kindle browser didn’t open.".into())),
-    });
-    shared.sign_in.lock().unwrap().take();
-    let result = result.and_then(|tokens| {
-        let mut spotify = Spotify::new(shared.places.folder.clone(), account);
-        spotify.signed_in(tokens).map_err(|error| Failure::Network(error.to_string()))?;
-        *shared.spotify.lock().unwrap() = Some(spotify);
-        Ok(())
-    });
-    note(if result.is_ok() { "signed in" } else { "sign-in failed" });
-    shared.send(Event::SignedIn(result));
 }
 
 /// Turns a request to end into a message, so everything is put back first.
@@ -598,6 +626,15 @@ fn stop_on_signals(events: Sender<Message>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_errors_are_never_shown_as_they_are() {
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::PermissionDenied] {
+            assert!(explain(&io::Error::new(kind, "raw text")).contains("Kindle"));
+        }
+        assert!(!explain(&io::Error::from_raw_os_error(5)).contains("os error"));
+        assert_eq!(explain(&io::Error::other("Ours.")), "Ours.");
+    }
 
     #[test]
     fn pictures_from_other_servers_are_refused() {

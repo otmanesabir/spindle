@@ -133,6 +133,9 @@ def installs_and_removes_only_its_own_files(drive):
     assert drive.home.stat().st_mode & 0o777 == 0o700
     (drive.folder / "cache").mkdir()
     (drive.folder / "cache/music").write_text("x")
+    for name in ("Sign in to Spotify.command", "sign-in-code.txt"):
+        (drive.folder / name).write_text("x")
+        (drive.folder / f"._{name}").write_text("x")
     (drive.folder / "my notes.txt").write_text("mine")
     code, text = drive.uninstall()
     assert code == 0 and "Spindle has been removed.\n" in text, text
