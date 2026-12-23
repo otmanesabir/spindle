@@ -14,6 +14,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import zipfile
 
@@ -40,6 +41,7 @@ def digest(path):
 
 
 def fetch(name, wanted):
+    """The checked archive. What was unpacked from it is never kept, because nothing would check it."""
     path = CACHE / pathlib.Path(name).name
     if not path.exists() or digest(path) != wanted:
         CACHE.mkdir(parents=True, exist_ok=True)
@@ -48,21 +50,21 @@ def fetch(name, wanted):
     if digest(path) != wanted:
         path.unlink()
         sys.exit(f"{name} does not have the expected checksum")
-    folder = CACHE / path.stem
-    if not folder.exists():
-        subprocess.run(["dpkg-deb", "-x", path, folder], check=True)
-    return folder
+    return path
 
 
 def libraries(player):
-    """Puts the C library files into a folder and returns where their licences are."""
+    """Puts the C library files into a folder and returns their licences by name."""
     player.mkdir(parents=True, exist_ok=True)
-    texts = []
+    texts = {}
     for name, (wanted, files) in PACKAGES.items():
-        folder = fetch(name, wanted)
-        for file in files:
-            shutil.copyfile((folder / "usr/lib/arm-linux-gnueabihf" / file).resolve(), player / file)
-        texts += folder.glob("usr/share/doc/*/copyright")
+        archive = fetch(name, wanted)
+        with tempfile.TemporaryDirectory() as unpacked:
+            subprocess.run(["dpkg-deb", "-x", archive, unpacked], check=True)
+            folder = pathlib.Path(unpacked)
+            for file in files:
+                shutil.copyfile((folder / "usr/lib/arm-linux-gnueabihf" / file).resolve(), player / file)
+            texts |= {text.parent.name: text.read_bytes() for text in folder.glob("usr/share/doc/*/copyright")}
     return texts
 
 
@@ -93,8 +95,11 @@ def main():
     player, licences = package / "player", package / "licences"
     licences.mkdir(parents=True)
     (output / "documents").mkdir()
-    for text in libraries(player):
-        shutil.copyfile(text.resolve(), licences / f"{text.parent.name}.txt")
+    for name, text in libraries(player).items():
+        (licences / f"{name}.txt").write_bytes(text)
+    for text in (HERE / "licences").iterdir():
+        shutil.copyfile(text, licences / text.name)
+    subprocess.run([sys.executable, HERE / "licences.py", licences / "Rust-libraries.txt"], check=True)
     shutil.copyfile(bridge, player / "libpulse.so.0")
     shutil.copyfile(program, package / "spindle")
     for font in (HERE.parent / "app/assets").glob("*.txt"):

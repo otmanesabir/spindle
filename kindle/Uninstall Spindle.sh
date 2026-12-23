@@ -29,10 +29,10 @@ elif [ -d "$home" ]; then
 fi
 
 # The player is in one of two places.
-set -- "$drive/documents/Spindle.sh" "$folder/package" "$folder/player" "$folder/cache" \
+set -- "$drive/documents/Spindle.sh" "$drive/documents/Spindle.sh.new" "$drive/documents/._Spindle.sh" "$folder/package" "$folder/player" "$folder/cache" \
     "$folder/test" "$folder/setup.txt" "$folder/setup.txt.new" "$folder/report.txt" "$folder/install.txt" \
     "$folder/Sign in to Spotify.command" "$folder/._Sign in to Spotify.command" \
-    "$folder/sign-in-code.txt" "$folder/._sign-in-code.txt" "$folder/sign-in.txt" "$folder/sign-in.txt.new" \
+    "$folder/sign-in-code.txt" "$folder/sign-in-code.txt.new" "$folder/._sign-in-code.txt" "$folder/sign-in.txt" "$folder/sign-in.txt.new" \
     "$folder/._sign-in.txt" "$folder/usb-c.txt" "$folder/usb-c.txt.new" "$folder/._usb-c.txt" \
     "$folder/Uninstall Spindle.sh" "$home"
 for item in "$@"; do

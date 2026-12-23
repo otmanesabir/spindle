@@ -4,6 +4,7 @@
 usage: test.py <package folder> <spindle program for this computer> [shell command...]
 """
 
+import hashlib
 import os
 import pathlib
 import shutil
@@ -136,7 +137,10 @@ def installs_and_removes_only_its_own_files(drive):
     for name in ("Sign in to Spotify.command", "sign-in-code.txt", "sign-in.txt"):
         (drive.folder / name).write_text("x")
         (drive.folder / f"._{name}").write_text("x")
-    for name in ("setup.txt.new", "sign-in.txt.new"):
+    (drive.usb / "documents/Spindle.sh.new").write_text("x")
+    (drive.usb / "documents/._Spindle.sh").write_text("x")
+    assert (drive.home / "port.ko").read_bytes() == (PACKAGE / "spindle/package/port.ko").read_bytes()
+    for name in ("setup.txt.new", "sign-in.txt.new", "sign-in-code.txt.new", "usb-c.txt", "usb-c.txt.new"):
         (drive.folder / name).write_text("x")
     (drive.folder / "my notes.txt").write_text("mine")
     code, text = drive.uninstall()
@@ -207,6 +211,50 @@ def a_damaged_copy_is_refused(drive):
     code, text = drive.tap("install")
     assert code == 1 and "Copy it to your Kindle again" in text, text
     assert not drive.home.exists()
+
+
+def nothing_is_installed_outside_its_folder(drive):
+    """A list of files that was made to reach other places on the Kindle."""
+    outside, name = drive.root / "etc/settings", "player/../../../etc/settings"
+    outside.parent.mkdir()
+    outside.write_text("the Kindle's")
+    (drive.usb / "etc").mkdir()
+    (drive.usb / "etc/settings").write_text("planted")
+    listed = drive.package / "SHA256SUMS"
+    (drive.package / "player").mkdir(exist_ok=True)
+    line = hashlib.sha256(b"planted").hexdigest() + "  " + name + "\n"
+    listed.write_text(line + listed.read_text())
+    drive.tap("install")
+    assert outside.read_text() == "the Kindle's"
+
+
+def the_licences_are_complete(drive):
+    folder = PACKAGE / "spindle/package/licences"
+    for name, text in {
+        "LGPL-2.1.txt": "END OF TERMS AND CONDITIONS", "GPL-3.txt": "END OF TERMS AND CONDITIONS",
+        "GCC-Runtime-Library-Exception.txt": "No Weakening of GCC Copyleft", "libc6.txt": "GNU C Library",
+        "usb-c/COPYING": "END OF TERMS AND CONDITIONS", "usb-c/port.c": "init_module", "usb-c/build.sh": "gcc",
+        "Rust-libraries.txt": "ring", "Spindle.txt": "Copyright",
+    }.items():
+        assert text in (folder / name).read_text(), name
+
+
+def only_checked_libraries_are_packaged(drive):
+    """Files that were unpacked earlier may have been changed since."""
+    here, copy = pathlib.Path(__file__).resolve().parent, drive.root / "source"
+    (copy / "kindle").mkdir(parents=True)
+    shutil.copyfile(here / "package.py", copy / "kindle/package.py")
+    cache = copy / "target/libraries"
+    cache.mkdir(parents=True)
+    for archive in (here.parent / "target/libraries").glob("*.deb"):
+        shutil.copyfile(archive, cache / archive.name)
+        folder = cache / archive.stem / "usr/lib/arm-linux-gnueabihf"
+        folder.mkdir(parents=True)
+        for library in (PACKAGE / "spindle/package/player").iterdir():
+            (folder / library.name).write_text("changed")
+    subprocess.run([sys.executable, copy / "kindle/package.py", "libraries", copy / "out"], check=True)
+    for library in (copy / "out").iterdir():
+        assert library.read_bytes() == (PACKAGE / "spindle/package/player" / library.name).read_bytes(), library
 
 
 def a_full_kindle_is_explained(drive):

@@ -1,6 +1,7 @@
 The player folder holds unchanged files from Debian 13 (armhf), so that Spotify's player finds a
 new enough C library: the GNU C Library 2.41 (LGPL 2.1 or later), and libatomic and libgcc from
-GCC 14 (GPL 3 with the GCC Runtime Library Exception). Their licences are in this folder.
+GCC 14 (GPL 3 with the GCC Runtime Library Exception). Their licences are in this folder:
+libc6.txt with LGPL-2.1.txt, and GPL-3.txt with GCC-Runtime-Library-Exception.txt.
 
 Source code: https://snapshot.debian.org/package/glibc/2.41-12%2Bdeb13u5/
              https://snapshot.debian.org/package/gcc-14/14.2.0-19/

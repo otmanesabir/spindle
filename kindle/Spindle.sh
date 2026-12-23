@@ -62,6 +62,7 @@ whole_list() {
 # Sets where a file of the package is installed. Licences stay where they are.
 place() {
     case $1 in
+        *..*) return 1 ;;
         spindle | port.ko) file=$home/$1 ;;
         player/*) file=$player/${1#player/} ;;
         *) return 1 ;;
