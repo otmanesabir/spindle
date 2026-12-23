@@ -186,6 +186,7 @@ impl Page<'_> {
         self.text(Face::Title, 62, MARGIN, bottom + 82, width, BLACK, &track.title);
         let detail = match (&model.message, &player.elsewhere) {
             (Some(message), _) => message.clone(),
+            (None, Some(device)) if device.is_empty() => "Press Play here to go on".into(),
             (None, Some(device)) => format!("Playing on {device}"),
             _ => track.artist.clone(),
         };

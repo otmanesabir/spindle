@@ -636,6 +636,16 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_explained_once_bluetooth_or_sleep_has_come() {
+        for polls in 0..3 {
+            for ask in [Ask::Taken, Ask::Rest] {
+                let stage = Stage::Checking(polls, Trouble::Silent);
+                assert!(matches!(asked(stage, ask), (Stage::Resting, [])));
+            }
+        }
+    }
+
+    #[test]
     fn the_message_is_as_the_kernel_expects() {
         assert_eq!(std::mem::offset_of!(Message, flags), 2);
         assert_eq!(std::mem::offset_of!(Message, length), 4);

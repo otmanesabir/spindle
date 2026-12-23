@@ -623,6 +623,21 @@ def a_port_that_is_not_as_expected_is_left_alone(kindle):
     assert port.loads == 0 and programs(kindle, "insmod") == 0, "an unknown add-on was loaded"
 
 
+def a_chip_that_stays_awake_is_reported(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    looks(port)
+    awake = port.root / "chip/stays awake"
+    awake.touch()
+    port.plug = "charger"
+    wait(lambda: "Stuck" in (kindle.home / "log.txt").read_text(), "a note", 15)
+    assert (kindle.home / "changes").read_text() == "looking\n"
+    kindle.stop(signal.SIGKILL)
+    assert kindle.restore() == 1
+    awake.unlink()
+    assert kindle.restore() == 0 and port.usual()
+
+
 def another_kernel_is_never_touched(kindle):
     port = with_port(kindle, kernel=(KERNEL[0], KERNEL[1].replace("2026", "2027")))
     (kindle.home / "changes").write_text("looking\nhost\n")
@@ -632,6 +647,11 @@ def another_kernel_is_never_touched(kindle):
     time.sleep(2)
     assert port.register("28") == 0x14 and port.register("21") == 0x89 and port.loads == 0
     assert not (kindle.home / "changes").exists()
+    kindle.stop()
+    port.register("28", 0x18)
+    kindle.start()
+    time.sleep(2)
+    assert port.register("28") == 0x18 and port.register("21") == 0x89 and port.loads == 0
 
 
 def turned_off_the_port_is_never_touched(kindle):
@@ -856,8 +876,15 @@ def another_device_takes_over(kindle):
 
 def killed_player_comes_back(kindle):
     playing(kindle)
+    (kindle.state / "push").unlink()
     os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
     wait(lambda: len(kindle.lines("starts")) == 2, "a restart")
+    wait(lambda: any("/me/player/devices" in r[2] for r in kindle.requests), "a look at who plays")
+    time.sleep(0.5)
+    kindle.screenshot("live-restarted")
+    # "Play here" is where the controls were.
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-2:] == ["activate", "play"], "music again")
 
 
 def crashing_player_is_not_restarted_forever(kindle):

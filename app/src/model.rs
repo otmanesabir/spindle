@@ -37,6 +37,7 @@ pub struct Player {
     pub shuffle: bool,
     pub artwork: Option<Rc<Image>>,
     /// Another device that has taken over playback.
+    /// The other device that has the music. Empty if none plays, but it is not here either.
     pub elsewhere: Option<String>,
 }
 

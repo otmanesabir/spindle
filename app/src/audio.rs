@@ -362,6 +362,16 @@ mod tests {
     }
 
     #[test]
+    fn sound_for_headphones_that_are_gone_goes_nowhere_else() {
+        let folder = folder("gone");
+        let output = Output::File(folder.join("sound"));
+        let error = play(&mut None, &output, Way::Card(9), (44_100, 2), &[0; 4]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotConnected);
+        assert!(!folder.join("sound").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn sound_reaches_the_output_and_is_acknowledged() {
         let folder = folder("audio");
         let (events, _received) = mpsc::channel();

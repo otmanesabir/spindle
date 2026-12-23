@@ -466,8 +466,9 @@ impl Runner {
                     shared.send(Event::Tracks(collection.uri, found));
                 }),
                 Effect::FindActiveDevice => self.library.run(move || {
-                    let name = shared.with_spotify(Spotify::active_device).ok().flatten();
-                    shared.send(Event::ActiveDevice(name));
+                    if let Ok(name) = shared.with_spotify(Spotify::active_device) {
+                        shared.send(Event::ActiveDevice(name));
+                    }
                 }),
                 Effect::LoadArtwork(url) => {
                     let side = ui::artwork_side(self.window.width, self.window.height);
@@ -774,6 +775,12 @@ mod tests {
         }
         assert!(!explain(&io::Error::from_raw_os_error(5)).contains("os error"));
         assert_eq!(explain(&io::Error::other("Ours.")), "Ours.");
+    }
+
+    #[test]
+    fn a_computer_gets_the_port() {
+        assert!(matches!(about_port(kindle::Event::Computer(true)), Some(Ask::Rest)));
+        assert!(matches!(about_port(kindle::Event::Computer(false)), Some(Ask::Look)));
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub enum Event {
     Tracks(String, Result<Vec<Track>, Failure>),
     Artwork(String, Option<Image>),
     Started(Result<(), Failure>),
+    /// What Spotify says is playing, which may be nothing, as after a crash of the player.
     ActiveDevice(Option<String>),
     /// Setup that needed Spotify can go on.
     Reachable {
@@ -558,7 +559,7 @@ impl App {
             }
             Event::ActiveDevice(name) => {
                 if self.model.player.elsewhere.is_some() {
-                    self.model.player.elsewhere = Some(name.unwrap_or("another device".into()));
+                    self.model.player.elsewhere = Some(name.unwrap_or_default());
                 }
                 Vec::new()
             }
@@ -1071,6 +1072,30 @@ mod tests {
         app.handle(Event::Engine(E::Active(false)), now);
         app.act(Action::PlayHere, now);
         assert_eq!(app.handle(Event::Engine(E::Active(true)), now + seconds(31)), []);
+    }
+
+    #[test]
+    fn a_computer_keeps_the_screen_until_it_is_gone() {
+        let now = Instant::now();
+        let mut app = App::new();
+        app.handle(Event::Kindle(kindle::Event::Computer(true)), now);
+        for setup in [Setup::Keys, Setup::Download, Setup::Starting, Setup::Unreachable] {
+            assert_eq!(app.handle(Event::Setup(setup), now), []);
+            assert_eq!(title(&app), "Connected to a computer");
+        }
+        assert_eq!(app.handle(Event::Engine(E::Expired), now), []);
+        let gone = app.handle(Event::Kindle(kindle::Event::Computer(false)), now);
+        assert_eq!(gone, [Effect::SetUp]);
+    }
+
+    #[test]
+    fn no_other_device_is_named_when_none_plays() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        app.handle(Event::Engine(E::Account { paired: true, active: false }), now);
+        app.handle(Event::ActiveDevice(None), now);
+        assert_eq!(app.model.player.elsewhere.as_deref(), Some(""));
+        assert_eq!(app.act(Action::PlayHere, now), [Effect::Activate]);
     }
 
     #[test]
