@@ -11,7 +11,7 @@ Spindle has **not** run on a real Kindle yet.
 | Everything with a state or shared memory | `make models`, see below | Pass |
 | Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
 | What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 45 wake-ups a second, the same behind a book |
-| The tests themselves | `tests/planted.py` plants 41 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 42 bugs, one at a time | Every bug is noticed |
 | Install, update, uninstall, full storage, damaged copy | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | Spotify's player starts with the packaged C library | Emulated ARM, on a Linux 4.9 kernel like the Kindle's | Pass, up to waiting for pairing |
 

@@ -41,6 +41,7 @@ BUGS = [
     ("app/src/app.rs", "self.setup == Setup::SignIn && !before && self.sounding()", "false && !before", "unit"),
     ("app/src/spotify.rs", "        if !http::reachable() {\n            return;\n        }\n", "", "a_code_waits_for_the_connection"),
     ("app/src/spotify.rs", "            Err(Failure::Expired) => return Err(self.ask_again()),\n            result => result?,", "            _ if self.refused => return Err(self.ask_again()),\n            result => result?,", "a_code_that_was_used_does_no_harm"),
+    ("app/src/run.rs", "        if !finish(&waiting) {", "        let done = finish(&waiting);\n        waiting.send(Event::Setup(Setup::Starting));\n        if !done {", "a_slow_sign_in_reaches_the_library"),
     ("app/src/run.rs", "        if !http::reachable() {\n            return Ok(Some(Setup::Unreachable));\n        }\n", "", "the_download_waits_for_wifi"),
     ("kindle/Sign in to Spotify.command", "        alarm 3;\n", "", "the_mac_explains_what_went_wrong"),
     ("app/src/audio.rs", "STUCK.as_millis() as i32", "-1", "stuck_sound_system"),

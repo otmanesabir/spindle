@@ -64,6 +64,7 @@ class Spotify(http.server.BaseHTTPRequestHandler):
         if host == "accounts.spotify.com":
             if kindle.accounts_status != 200:
                 return self.reply(kindle.accounts_status)
+            time.sleep(kindle.accounts_delay)
             form = dict(urllib.parse.parse_qsl(body))
             if form["grant_type"] == "authorization_code":
                 digest = hashlib.sha256(form["code_verifier"].encode()).digest()
@@ -136,7 +137,7 @@ class Kindle:
             self.save_account("refresh-1")
             (self.home / "key-stored").touch()
         self.requests, self.devices, self.api_status = [], [], 200
-        self.free_account, self.accounts_status = False, 200
+        self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process = b"", None, None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -859,6 +860,29 @@ def a_cancelled_sign_in_can_be_done_later(kindle):
     time.sleep(1)
     assert (kindle.drive / SCRIPT).read_text() == before
     signs_in_on_a_mac(kindle)
+
+
+def a_slow_sign_in_reaches_the_library(kindle):
+    """The player is ready long before Spotify has answered."""
+    asks_to_sign_in(kindle)
+    kindle.connect()
+    Mac(kindle).comes_back()
+    kindle.accounts_delay = 3
+    kindle.requests.clear()
+    kindle.eject()
+    library = lambda: any("/me/playlists" in r[2] for r in kindle.requests)
+    wait(library, "the library")
+    wait(lambda: steady(kindle.picture), "a still screen")
+    kindle.screenshot("live-sign-in-slow")
+    shown = kindle.picture()
+    kindle.process.terminate()
+    kindle.process.wait(10)
+    kindle.accounts_delay = 0
+    kindle.requests.clear()
+    kindle.start()
+    wait(library, "the library again")
+    wait(lambda: steady(kindle.picture), "a still screen")
+    assert kindle.picture() == shown, "the library was not on screen after signing in"
 
 
 def a_code_waits_for_the_connection(kindle):

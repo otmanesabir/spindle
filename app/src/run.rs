@@ -515,15 +515,19 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
     let finish = |shared: &Shared| {
         shared.spotify.lock().unwrap().as_mut().is_none_or(Spotify::finish_sign_in)
     };
-    if !finish(shared) {
-        once_reachable(shared, player, move |shared| {
-            let finished = finish(shared);
-            if finished {
-                shared.send(Event::SignedIn);
-            }
-            finished
-        });
-    }
+    // The player may be ready before Spotify has answered, so this must not hold up "Starting".
+    let waiting = shared.clone();
+    thread::spawn(move || {
+        if !finish(&waiting) {
+            once_reachable(&waiting, player, move |shared| {
+                let finished = finish(shared);
+                if finished {
+                    shared.send(Event::SignedIn);
+                }
+                finished
+            });
+        }
+    });
     Event::Setup(Setup::Starting)
 }
 
