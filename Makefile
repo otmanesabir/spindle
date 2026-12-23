@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted
+.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted soak
 
 verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 
@@ -72,5 +72,10 @@ ifdef KINDLE_ROOT
 endif
 
 # Plants bugs one at a time and checks that a test notices each.
+# An hour of constant use, watching memory, files and threads.
+soak:
+	cargo build -q -p spindle
+	python3 app/tests/kindle/soak.py target/debug/spindle 60
+
 planted: bridge
 	python3 tests/planted.py

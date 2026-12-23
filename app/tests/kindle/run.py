@@ -69,6 +69,8 @@ class Spotify(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {
                 "access_token": "access-1", "refresh_token": "refresh-1", "expires_in": 3600,
             })
+        if host == "i.scdn.co":
+            return self.reply(200, (HERE.parent / "baseline.jpg").read_bytes())
         if host == "soloist-builds.spotifycdn.com":
             return self.reply(200, kindle.archive)
         if host != "api.spotify.com" or self.headers["Authorization"] != "Bearer access-1":
@@ -489,6 +491,22 @@ def battery_runs_out(kindle):
     wait(lambda: kindle.commands()[-1] == "pause", "pause at 4%", 25)
 
 
+def song(kindle, number):
+    kindle.push(type="track_changed", item={"uri": f"spotify:track:{number}", "decorations": {
+        "identity": {"name": f"Song {number}"}, "playback": {"duration_ms": 214000},
+        "visual_identity": {"cover": [{"url": f"https://i.scdn.co/{number}", "size": "large"}]}}})
+
+
+def artwork_is_shown(kindle):
+    playing(kindle)
+    place = lambda: kindle.picture(300, 400, 600, 400)
+    wait(lambda: steady(place, 0.5), "a still screen")
+    before = place()
+    song(kindle, 7)
+    wait(lambda: any(r[1] == "i.scdn.co" for r in kindle.requests), "the picture's download")
+    wait(lambda: len(set(place())) > 8 and place() != before, "the picture")
+
+
 def another_device_takes_over(kindle):
     playing(kindle)
     kindle.devices = [{"id": "k", "name": "Kitchen", "is_active": True}]
@@ -744,7 +762,7 @@ FRESH = {first_start}
 SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
-    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent", "spends")
+    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent", "spends", "song")
 ]
 ALONE = [a_tap_is_answered_quickly, reading_costs_little]
 
