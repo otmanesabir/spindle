@@ -271,6 +271,10 @@ fn listening(table: &str, sockets: &[String]) -> Option<u16> {
 
 /// Whether there is a route to the internet. Nothing is sent.
 pub fn online() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(offline) = std::env::var_os("SPINDLE_TEST_OFFLINE") {
+        return !std::path::Path::new(&offline).exists();
+    }
     UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
         .and_then(|socket| socket.connect((Ipv4Addr::new(1, 1, 1, 1), 443)))
         .is_ok()

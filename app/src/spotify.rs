@@ -18,7 +18,13 @@ pub struct Spotify {
     access: Option<(String, Instant)>,
 }
 
-fn unexpected(status: u16) -> Failure {
+fn unexpected(status: u16, body: &[u8]) -> Failure {
+    let reply = Json::parse(&String::from_utf8_lossy(body)).unwrap_or(Json::Null);
+    if reply.at("error").at("reason").text() == Some("PREMIUM_REQUIRED") {
+        return Failure::Network(
+            "Your account needs Spotify Premium.".into(),
+        );
+    }
     Failure::Network(match status {
         403 => "Spotify does not allow this for your account.".into(),
         404 => "Spotify could not find this.".into(),
@@ -86,7 +92,7 @@ impl Spotify {
                     waited = true;
                     std::thread::sleep(Duration::from_secs(wait));
                 }
-                (status, _) => return Err(unexpected(status)),
+                (status, _) => return Err(unexpected(status, &reply.body)),
             }
         }
     }
@@ -138,7 +144,7 @@ impl Spotify {
         match kind {
             "playlist" => self.all(&format!("/playlists/{id}/items"), 50, MAX_TRACKS, entry),
             "album" => self.all(&format!("/albums/{id}/tracks"), 50, MAX_TRACKS, track),
-            _ => Err(unexpected(404)),
+            _ => Err(unexpected(404, b"")),
         }
     }
 
@@ -212,6 +218,19 @@ fn track(json: &Json) -> Option<Track> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_account_without_premium_is_told_so() {
+        let said = |body: &[u8]| match unexpected(403, body) {
+            Failure::Network(reason) => reason,
+            Failure::Expired => panic!(),
+        };
+        assert!(
+            said(br#"{"error":{"status":403,"reason":"PREMIUM_REQUIRED"}}"#).contains("Premium")
+        );
+        assert!(!said(br#"{"error":{"status":403}}"#).contains("Premium"));
+        assert!(!said(b"\xff not json").contains("Premium"));
+    }
 
     #[test]
     fn reads_old_and_new_playlist_shapes() {

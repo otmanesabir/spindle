@@ -333,8 +333,17 @@ impl App {
             }
             Event::Battery { level, charging } => self.battery(level, charging, now),
             Event::Online(online) => {
-                self.model.online = online;
-                Vec::new()
+                let was = std::mem::replace(&mut self.model.online, online);
+                let back = online && !was;
+                match (&self.model.view, &self.model.shelf, &self.model.tracks) {
+                    (View::Library { .. }, Load::Failed(_), _)
+                    | (View::Tracks { .. }, _, Load::Failed(_))
+                        if back =>
+                    {
+                        self.act(Action::Retry, now)
+                    }
+                    _ => Vec::new(),
+                }
             }
             Event::Shelf(shelf, result) => {
                 let load = match result {
@@ -716,6 +725,23 @@ mod tests {
         let show = || Action::Show(View::Library { shelf: Shelf::Playlists, page: 0 });
         assert_eq!(app.act(show(), now + seconds(1)), []);
         assert_eq!(app.act(show(), now + seconds(700)), [Effect::LoadShelf(Shelf::Playlists)]);
+    }
+
+    #[test]
+    fn losing_wifi_keeps_the_music_and_reloads_the_library_afterwards() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        assert_eq!(app.handle(Event::Online(false), now), []);
+        assert!(app.sounding() && !app.model.online);
+        let buffering = Event::Engine(E::Playback(Playback::Loading));
+        assert_eq!(app.handle(buffering, now), [Effect::StayAwake]);
+        assert_eq!(app.handle(Event::Online(true), now), []);
+        app.handle(Event::Online(false), now);
+        let failed = Err(Failure::Network("Spindle can’t reach Spotify.".into()));
+        app.act(Action::Show(View::Library { shelf: Shelf::Playlists, page: 0 }), now);
+        app.handle(Event::Shelf(Shelf::Playlists, failed), now);
+        assert_eq!(app.handle(Event::Online(true), now), [Effect::LoadShelf(Shelf::Playlists)]);
+        assert_eq!(app.handle(Event::Online(true), now), []);
     }
 
     #[test]

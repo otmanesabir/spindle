@@ -8,7 +8,8 @@
 | **Spotify's player needs an update** | Press Update. Spotify stops each version after about three months. |
 | **Setup didn't finish** | The line below it says why. Usually the Kindle is full or offline. |
 | **Sign in to see your library** again | Spotify ends a sign-in after some months. Music keeps playing meanwhile. |
-| **Spotify does not allow this for your account** | The account needs Spotify Premium, and must be the one that created the Spotify app. |
+| **Your account needs Spotify Premium** | Spotify only plays through Spindle with a Premium subscription. |
+| **Spotify does not allow this for your account** | Sign in with the account that created the Spotify app. |
 | **Spotify's player keeps stopping** | Press **Save a report** and read `spindle/report.txt`. |
 | Spindle does not open | Look in `spindle/install.txt`. Copying both folders again is safe. |
 

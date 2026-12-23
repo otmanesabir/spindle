@@ -27,6 +27,7 @@ PROGRAM = pathlib.Path(sys.argv[1]).resolve()
 SIZE = (1236, 1648)
 TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
+LIBRARY = (200, 84)
 
 
 class Spotify(http.server.BaseHTTPRequestHandler):
@@ -82,6 +83,8 @@ class Spotify(http.server.BaseHTTPRequestHandler):
             ]})
         if path.path == "/v1/me/player/devices":
             return self.reply(200, {"devices": kindle.devices})
+        if path.path == "/v1/me/player/play" and kindle.free_account:
+            return self.reply(403, {"error": {"status": 403, "reason": "PREMIUM_REQUIRED"}})
         if path.path == "/v1/me/player/play":
             return self.reply(204)
         self.reply(404)
@@ -118,6 +121,7 @@ class Kindle:
             self.save_account("refresh-1")
             (self.home / "key-stored").touch()
         self.requests, self.devices, self.api_status = [], [], 200
+        self.free_account = False
         self.archive, self.challenge, self.process = b"", None, None
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -127,6 +131,7 @@ class Kindle:
             "FAKE_KINDLE": str(self.state), "SPINDLE_HOME": str(self.home),
             "SPINDLE_DRIVE": str(self.drive), "SPINDLE_PROGRAM": str(self.player),
             "SPINDLE_TEST_SERVER": f"127.0.0.1:{self.server.server_port}",
+            "SPINDLE_TEST_OFFLINE": str(self.state / "offline"),
         }
 
     def save_account(self, refresh):
@@ -374,7 +379,8 @@ def crashing_player_is_not_restarted_forever(kindle):
     kindle.set("crash")
     kindle.start()
     wait(lambda: len(kindle.lines("starts")) == 4, "four starts", 25)
-    assert steady(lambda: len(kindle.lines("starts")), 3), "still restarting"
+    # A fifth start would come eight seconds after the fourth.
+    assert steady(lambda: len(kindle.lines("starts")), 9.5), "still restarting"
     kindle.screenshot("live-broken")
     assert kindle.stop() == 0
 
@@ -448,7 +454,7 @@ def music_goes_on_while_reading(kindle):
     book = tap_book()
     kindle.start = lambda: None
     playing(kindle)
-    book.kill()
+    os.killpg(book.pid, signal.SIGKILL)
     book.wait()
     before = kindle.sound()
     wait(lambda: kindle.sound() > before + 100_000, "music after the Kindle closed the book")
@@ -544,6 +550,37 @@ def spotify_unreachable(kindle):
     wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
     time.sleep(0.3)
     kindle.screenshot("live-unreachable")
+    assert kindle.process.poll() is None
+
+
+def wifi_drops_and_returns(kindle):
+    playing(kindle)
+    sent = len(kindle.commands())
+    kindle.api_status = 503
+    status = lambda: kindle.picture(780, 60, 280, 50)
+    before = status()
+    kindle.set("offline")
+    wait(lambda: status() != before, "the word Offline", 25)
+    kindle.screenshot("live-offline")
+    heard = kindle.sound()
+    wait(lambda: kindle.sound() > heard + 100_000, "music from the buffer")
+    kindle.tap(LIBRARY)
+    time.sleep(0.3)
+    kindle.tap((600, 480))
+    songs = lambda: sum("/v1/playlists/" in r[2] for r in kindle.requests)
+    wait(lambda: songs() == 1, "a failed request")
+    time.sleep(0.5)
+    kindle.api_status = 200
+    (kindle.state / "offline").unlink()
+    wait(lambda: songs() == 2, "the songs again", 25)
+    assert len(kindle.commands()) == sent, "the music was touched"
+
+
+def account_without_premium(kindle):
+    kindle.free_account = True
+    library_to_music(kindle)
+    time.sleep(0.5)
+    kindle.screenshot("live-not-premium")
     assert kindle.process.poll() is None
 
 
