@@ -146,14 +146,17 @@ class Kindle:
     def __init__(self, signed_in=True, **files):
         read, write = os.pipe()
         screen = f"{SIZE[0]}x{SIZE[1]}x8"
-        self.screen = subprocess.Popen(
-            # Like the Kindle's, it does not start afresh when a program ends.
-            ["Xvfb", "-noreset", "-displayfd", str(write), "-screen", "0", screen, "-cc", "0",
-             "-nolisten", "tcp"], pass_fds=[write], stderr=subprocess.DEVNULL,
-        )
-        os.close(write)
-        with os.fdopen(read) as number:
-            self.display = ":" + number.readline().strip()
+        # Two that start at the same moment can take each other's address.
+        with open(pathlib.Path(tempfile.gettempdir()) / "spindle-screens", "w") as one_at_a_time:
+            fcntl.flock(one_at_a_time, fcntl.LOCK_EX)
+            self.screen = subprocess.Popen(
+                # Like the Kindle's, it does not start afresh when a program ends.
+                ["Xvfb", "-noreset", "-displayfd", str(write), "-screen", "0", screen, "-cc", "0",
+                 "-nolisten", "tcp"], pass_fds=[write], stderr=subprocess.DEVNULL,
+            )
+            os.close(write)
+            with os.fdopen(read) as number:
+                self.display = ":" + number.readline().strip()
         self.root = pathlib.Path(tempfile.mkdtemp(prefix="spindle-"))
         self.state, self.home, self.drive = (self.root / n for n in ("state", "home", "drive"))
         self.player, bin_folder = self.home / "player", self.root / "bin"
@@ -545,8 +548,10 @@ def an_update_that_goes_wrong_changes_nothing(kindle):
         tries("elsewhere", button=False)
         assert not any(r[1] == "evil.example" for r in kindle.requests)
     kindle.storage = good[1]
-    own = subprocess.run([PROGRAM, "version"], capture_output=True).stdout.strip()
-    for name, offer in (("same", own + b" " + b"0" * 64), ("older", b"0.0.9 " + b"0" * 64), ("nonsense", b"<html>"), ("missing", b"")):
+    own = subprocess.run([PROGRAM, "version"], env=kindle.environment, capture_output=True).stdout.strip()
+    assert own.count(b".") == 2, own
+    for name, offer in (("same", own + b" " + b"0" * 64), ("older", b"0.0.9 " + b"0" * 64),
+                        ("nonsense", b"<html>"), ("missing", b"")):
         kindle.offer = offer
         tries(name, button=False)
     kindle.offer = good[0]
