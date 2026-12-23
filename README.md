@@ -10,12 +10,19 @@ confirmed there yet. [What has been tested](docs/testing.md)
 
 ## What you need
 
-- A jailbroken Kindle Paperwhite, 11th generation, that opens scripts from its library.
-  [SpiderCat](https://kindlemodding.org/jailbreaking/SpiderCat/) sets this up.
+- A Kindle Paperwhite from the table below, [jailbroken](https://kindlemodding.org/jailbreaking/) so that
+  it opens scripts from its library
 - Spotify Premium
 - Bluetooth headphones, or [USB-C headphones](#usb-c-headphones)
 - About 200 MB of free space
 - A Mac or Linux computer for the installation ([Windows](docs/by-hand.md))
+
+| Paperwhite | |
+| --- | --- |
+| 11th generation (2021), also Signature Edition | Tried on one, with firmware 5.19.2 |
+| 10th generation (2018) | Installs, but nobody has tried it yet |
+| 12th generation (2024), also Signature Edition | Installs, but nobody has tried it yet |
+| 7th generation (2015) and older | Not possible: no Bluetooth |
 
 ## Install
 
@@ -40,9 +47,9 @@ can guide you with [this skill](skills/install-spindle/SKILL.md).
 
 ### USB-C headphones
 
-Experimental, and off unless you turn it on in the installer. It needs firmware 5.19.2 and loads a
-small add-on into the Kindle's kernel while headphones are connected. Only Apple's EarPods have been
-tried, with a short tone from a test program. [How it works](docs/how-it-works.md#usb-c-headphones)
+Experimental, and off unless you turn it on in the installer. It needs a Paperwhite 11 with
+firmware 5.19.2, and loads a small add-on into the Kindle's kernel while headphones are connected.
+Only Apple's EarPods have been tried, with a short tone from a test program. [How it works](docs/how-it-works.md#usb-c-headphones)
 
 ## Performance
 

@@ -16,6 +16,7 @@ jobs:
           - lint unit
           - bridge bridge-arm
           - kindle
+          - sizes
           - kindle-arm
           - installer
           - models MODELS="Setup Playback Changes Port"

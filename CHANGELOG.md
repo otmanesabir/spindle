@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-First version, for the Kindle Paperwhite 11.
+First version, for the Kindle Paperwhite 11. The Paperwhite 10 and 12 can be installed, but are untried.
 
 - Plays Spotify through Bluetooth headphones, also while reading.
 - Shows playlists, albums and recently played music after signing in on a computer.

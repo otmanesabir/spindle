@@ -17,7 +17,8 @@ Spotify ──Wi-Fi──► Soloist ──► libpulse.so.0 ──► spindle �
 after about three months, so Spindle can fetch a new one. It needs a newer C library than the
 Kindle has. The package brings one that only Soloist uses.
 
-**Bluetooth.** Sound goes to the `mixersink` that the Kindle reads books aloud with.
+**Bluetooth.** Sound goes to the `mixersink` that the Kindle reads books aloud with, through GStreamer
+0.10 or, on newer Kindles, 1.0.
 
 **The screen.** Spindle draws it without a toolkit and redraws only what changed.
 

@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
+.PHONY: sizes verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
 
 verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 
@@ -49,6 +49,12 @@ bridge-arm:
 kindle:
 	cargo build -q -p spindle
 	python3 app/tests/kindle/run.py target/debug/spindle
+
+# The same on the screens of the Paperwhite 10 and 12.
+sizes:
+	cargo build -q -p spindle
+	SPINDLE_TEST_SIZE=1072x1448 python3 app/tests/kindle/run.py target/debug/spindle
+	SPINDLE_TEST_SIZE=1272x1696 python3 app/tests/kindle/run.py target/debug/spindle
 
 # The same scenarios with the program that goes on the Kindle, in an emulated processor.
 kindle-arm:
