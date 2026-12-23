@@ -20,7 +20,7 @@ use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -80,6 +80,8 @@ struct Shared {
     changes: Mutex<Changes>,
     /// Counts the players started, so nothing an earlier one still says is taken for the new one.
     player: AtomicU32,
+    /// Whether the pairing ports are wanted. One that could not be closed is tried again.
+    pairing: AtomicBool,
     events: Sender<Message>,
     port: Sender<Ask>,
 }
@@ -106,7 +108,11 @@ impl Shared {
 }
 
 pub fn changes(folder: &Folder) -> Changes {
-    Changes::open(folder.path("changes"))
+    let mut changes = Changes::open(folder.path("changes"));
+    if port::left_turned() {
+        changes.found(kindle::Change::Host);
+    }
+    changes
 }
 
 pub fn run(places: Places) -> io::Result<()> {
@@ -131,6 +137,7 @@ pub fn run(places: Places) -> io::Result<()> {
         engine: Mutex::default(),
         spotify: Mutex::default(),
         changes: Mutex::new(changes),
+        pairing: AtomicBool::new(false),
         player: AtomicU32::new(0),
         events: events.clone(),
         port,
@@ -397,6 +404,9 @@ impl Runner {
         let shared = self.shared.clone();
         self.device.run(move || {
             shared.send(Event::Online(kindle::online()));
+            if !shared.pairing.load(SeqCst) {
+                shared.changes.lock().unwrap().close_doors();
+            }
             if battery && let Some((level, charging)) = kindle::battery() {
                 shared.send(Event::Battery { level, charging });
             }
@@ -504,9 +514,10 @@ fn about_port(event: kindle::Event) -> Option<Ask> {
     match event {
         kindle::Event::Output(kindle::Output::Bluetooth) => Some(Ask::Taken),
         kindle::Event::Computer(true) => Some(Ask::Rest),
-        kindle::Event::Output(kindle::Output::Nothing)
-        | kindle::Event::Computer(false)
-        | kindle::Event::Awake => Some(Ask::Look),
+        kindle::Event::Output(kindle::Output::Nothing) | kindle::Event::NotCharging => {
+            Some(Ask::Free)
+        }
+        kindle::Event::Computer(false) | kindle::Event::Awake => Some(Ask::Look),
         kindle::Event::Output(kindle::Output::Usb) | kindle::Event::Sleeping => None,
     }
 }
@@ -521,6 +532,9 @@ fn watch_port(shared: &Shared, asks: &Receiver<Ask>) {
                 Some(trouble) => Event::Headphones(trouble),
                 None => {
                     let output = kindle::output().unwrap_or(kindle::Output::Nothing);
+                    if output == kindle::Output::Bluetooth {
+                        shared.ask_port(Ask::Taken);
+                    }
                     Event::Kindle(kindle::Event::Output(output))
                 }
             });
@@ -536,11 +550,15 @@ fn listen(shared: &Shared) {
 }
 
 fn doors(shared: &Shared, open: bool) {
+    shared.pairing.store(open, SeqCst);
     if !open {
-        let mut changes = shared.changes.lock().unwrap();
-        if !changes.close_doors() {
-            note("a pairing port could not be closed yet");
+        for attempt in 0..3 {
+            thread::sleep(Duration::from_secs(attempt));
+            if shared.changes.lock().unwrap().close_doors() {
+                return;
+            }
         }
+        note("a pairing port could not be closed yet");
         return;
     }
     // The player may say that it is waiting just before it listens.
@@ -700,7 +718,7 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
         account = Account { client: client.clone(), refresh: None };
         folder.save(&account)?;
     }
-    if let Err(error) = oauth::adopt(folder, drive, &account.client) {
+    if let Err(error) = oauth::adopt(folder, drive, &mut account) {
         note(&format!("the installer's sign-in could not be moved: {error}"));
     }
     let stored = folder.path("key-stored");

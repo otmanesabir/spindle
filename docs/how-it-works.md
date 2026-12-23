@@ -35,7 +35,8 @@ fixed checksum first. Sound then goes to `aplay`, because the Kindle's sound sys
 the headphones.
 
 Every step is written down before it is made, and undone when the headphones are unplugged, a
-charger or computer appears, Spindle ends or crashes, or the Kindle sleeps. If a computer is plugged
+charger or computer appears, Spindle ends or crashes, or the Kindle sleeps. Headphones that fail are
+not tried again until you press play or wake the Kindle. If a computer is plugged
 in within the second it takes to notice that headphones are gone, it may have to be plugged in
 again. Headphones that ask for no battery power cannot work, and Spindle says so.
 
@@ -47,9 +48,9 @@ licence are in [kindle/usb-c](../kindle/usb-c).
 **Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The
 library needs a second sign-in, standard OAuth with PKCE, which only allows reading the library and
 controlling playback. The Kindle's browser cannot show Spotify's page properly, so it opens on a
-Mac: Spindle keeps a secret on the Kindle and puts a small script with the link on the drive. The
-script waits for Spotify's answer on the Mac itself and saves the one-time code to the drive. After
-you eject the Kindle, Spindle trades code and secret for the sign-in and deletes both files. The
+computer: Spindle keeps a secret on the Kindle and puts a small script with the link on the drive. The
+installer reads the link from it, waits for Spotify's answer and saves the one-time code to the
+drive. After you eject the Kindle, Spindle trades code and secret for the sign-in and deletes both files. The
 installer does the same before Spindle has run, so it brings the secret along with the code
 ([what that means](../SECURITY.md)).
 

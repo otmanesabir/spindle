@@ -14,7 +14,7 @@
 | Spotify's player **didn't accept the key** | Run the installer again and paste a new key. |
 | **Setup didn't finish** | The line below it says why. Usually the Kindle is full or offline. |
 | **Waiting for Spotify** | Wi-Fi is off or still connecting. Spindle goes on by itself. |
-| The sign-in file does not open on the Mac | If macOS asks, let Terminal use the Kindle. If nothing happens, open Terminal and run `perl "/Volumes/Kindle/spindle/Sign in to Spotify.command"`. |
+| The installer says **This may be another Kindle than before** | Connect the Kindle you started with and run the command again. |
 | Spotify says that the redirect address is wrong | Open your app on developer.spotify.com/dashboard and add `http://127.0.0.1:8898/callback`. |
 | **Another program on this Mac uses port 8898** | Close other sign-in windows, then try again. |
 | **Sign-in didn't finish** | The code only works for a few minutes. Sign in again, then eject the Kindle and tap Spindle right after. |

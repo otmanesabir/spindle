@@ -542,6 +542,7 @@ def usb_c_headphones_are_pulled_out(kindle):
     port = on_the_port(kindle)
     kindle.output(1)
     assert not steady(kindle.sound, 0.5) and kindle.commands()[-1] != "pause", "Bluetooth took over"
+    time.sleep(6)  # Headphones that go earlier count as some that do not work.
     port.plug = None
     wait(lambda: kindle.commands()[-1] == "pause", "pause", 3)
     silent(kindle)
@@ -595,6 +596,10 @@ def headphones_the_kindle_cannot_power(kindle):
         port.plug = plug
         wait(lambda: "USB-C headphones: " + ("Unpowered", "Silent")[number]
              in (kindle.home / "log.txt").read_text(), "an explanation", 20)
+        rests(port)
+        # The Kindle's own services notice that something has changed.
+        kindle.output(0)
+        kindle.event("notCharging")
         rests(port)
         assert port.loads == number, "tried more than once"
         kindle.screenshot(f"live-usb-c-{plug}")
@@ -660,6 +665,27 @@ def turned_off_the_port_is_never_touched(kindle):
     kindle.start()
     time.sleep(2)
     assert port.usual() and port.loads == 0 and not (kindle.home / "changes").exists()
+    kindle.stop()
+    # Sound that stops makes Spindle look at the plug at once, but only if it uses the port.
+    kindle.set("audioOutputConnected", "1")
+    kindle.set("fail-gst-launch-0.10")
+    bus = port.root / "dev/i2c/0"
+    bus.unlink()
+    os.mkfifo(bus)
+    opened = threading.Event()
+    def notices():
+        with open(bus, "rb"):
+            opened.set()
+    threading.Thread(target=notices, daemon=True).start()
+    kindle.start()
+    loads_a_song(kindle)
+    kindle.tap(PLAY)
+    wait(lambda: programs(kindle, "gst-launch-0.10"), "sound that fails")
+    time.sleep(2)
+    assert not opened.is_set(), "the chip was read"
+    with open(bus, "wb"):
+        assert opened.wait(5), "nobody would have noticed"
+    assert port.usual() and port.loads == 0 and not (kindle.home / "changes").exists()
 
 
 def the_port_rests_while_the_kindle_sleeps(kindle):
@@ -676,8 +702,68 @@ def the_port_rests_while_the_kindle_sleeps(kindle):
     time.sleep(2.5)
     kindle.event("readyToSuspend")
     rests(port)
+    loads = port.loads
+    kindle.output(0)
+    kindle.event("notCharging")
+    rests(port)
+    assert port.loads == loads, "woken up by its own changes"
     kindle.event("outOfScreenSaver")
     wait(port.loaded, "the headphones after sleeping")
+
+
+def the_search_waits_for_other_headphones_and_chargers(kindle):
+    port = with_port(kindle)
+    kindle.set("audioOutputConnected", "1")
+    kindle.start()
+    rests(port)
+    kindle.output(0)
+    looks(port)
+    kindle.output(1)
+    rests(port)
+    # Bluetooth ends by itself while the Kindle sleeps.
+    kindle.environment["SPINDLE_TEST_QUIET"] = "1"
+    kindle.stop()
+    kindle.start()
+    time.sleep(2)
+    kindle.event("readyToSuspend")
+    time.sleep(0.5)
+    kindle.output(0)
+    rests(port)
+    kindle.event("outOfScreenSaver")
+    looks(port)
+    kindle.stop()
+    port.plug = "charger"
+    wait(lambda: port.online, "the charger")
+    kindle.start()
+    rests(port)
+    port.plug = None
+    wait(lambda: not port.online, "the end of it")
+    kindle.event("notCharging")
+    looks(port)
+
+
+def an_add_on_that_loads_after_a_crash_is_removed(kindle):
+    port = with_port(kindle)
+    port.plug = "headphones"
+    for late, removed in (("1.5", True), ("8", False)):
+        kindle.set("late-insmod", late)
+        kindle.start()
+        wait((kindle.state / "in the kernel").exists, "insmod")
+        kindle.stop(signal.SIGKILL)
+        assert kindle.restore() == 0
+        assert not removed or port.loads, "nobody waited for it"
+        (kindle.state / "in the kernel").unlink()
+        if not removed:
+            loads = port.loads
+            wait(lambda: port.loads > loads and port.loaded(), "the add-on, much too late")
+            port.plug = None
+            (kindle.state / "late-insmod").unlink()
+            kindle.start()
+            looks(port)
+            wait(lambda: not port.loaded(), "the add-on to go")
+            kindle.stop()
+        rests(port)
+        assert not (kindle.home / "changes").exists()
 
 
 STEPS = ["look written down", "limit", "low power", "look", "host written down", "loaded", "joined",
@@ -934,6 +1020,21 @@ def pairing_opens_and_closes_the_firewall(kindle):
     kindle.screenshot("live-pairing")
     kindle.push(type="auth_state", logged_in=True, is_active=False, device_name="Spindle")
     wait(lambda: kindle.lines("rules") == ["-i lo -j ACCEPT"], "closed ports")
+
+
+def a_port_that_does_not_close_is_tried_again(kindle):
+    kindle.set("unpaired")
+    kindle.start()
+    wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
+    kindle.set("fail-iptables")
+    kindle.push(type="auth_state", logged_in=True, is_active=False, device_name="Spindle")
+    wait(lambda: "could not be closed" in (kindle.home / "log.txt").read_text(), "a note")
+    assert len(kindle.lines("rules")) == 2
+    (kindle.state / "fail-iptables").unlink()
+    kindle.set("audioOutputConnected", "1")
+    loads_a_song(kindle)
+    kindle.tap(PLAY)
+    wait(lambda: not kindle.lines("rules"), "closed ports", 20)
 
 
 def pairing_survives_a_restart_of_the_player(kindle):
@@ -1356,6 +1457,32 @@ def the_installers_sign_in_is_used_first(kindle):
     assert json.loads((kindle.home / "account.json").read_text())["refresh"] == "refresh-1"
     assert not (kindle.home / "sign-in.json").exists()
     assert not {"setup.txt", PAIR, SCRIPT} & {p.name for p in kindle.drive.iterdir()}
+
+
+def a_new_spotify_app_takes_over(kindle):
+    """The owner has made another app and signed in to it with the installer."""
+    installed_with_a_sign_in(kindle)
+    (kindle.drive / "setup.txt").unlink()
+    pair = kindle.drive / PAIR
+    pair.write_text(pair.read_text().replace("client-1", "client-2"))
+    kindle.client = "client-2"
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    account = json.loads((kindle.home / "account.json").read_text())
+    assert account["client"] == "client-2" and account["refresh"], account
+    assert not pair.exists() and not (kindle.drive / SCRIPT).exists()
+
+
+def a_huge_file_on_the_drive_is_replaced(kindle):
+    kindle.save_account("bad")
+    script = kindle.drive / SCRIPT
+    kindle.start()
+    wait(script.exists, "the sign-in file")
+    kindle.stop()
+    with open(script, "wb") as file:
+        file.truncate(600 << 20)
+    kindle.start()
+    wait(lambda: script.stat().st_size < 1 << 20, "a new one")
 
 
 def the_installers_sign_in_waits_for_wifi(kindle):

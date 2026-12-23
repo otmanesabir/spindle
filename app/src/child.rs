@@ -1,5 +1,6 @@
 //! Runs other programs without ever waiting for one that hangs.
 
+use crate::kindle::end_with_us;
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
@@ -28,7 +29,7 @@ pub fn wait(child: &mut Child, limit: Duration) -> io::Result<ExitStatus> {
 /// What a program prints, if it succeeds in time. Only for the short answers that fit in a pipe.
 pub fn answer(command: &mut Command, limit: Duration) -> Option<String> {
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = command.spawn().ok()?;
+    let mut child = end_with_us(command).spawn().ok()?;
     let mut output = child.stdout.take()?;
     let success = wait(&mut child, limit).ok()?.success();
     let mut text = Vec::new();

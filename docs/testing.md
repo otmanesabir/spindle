@@ -18,16 +18,16 @@ Everything below was tested on a computer.
 | Sound passes through unchanged | A tone through the bridge, on x86 and emulated ARM | Pass, within half a step of 16-bit |
 | Start to finish, and everything that can go wrong | `app/tests/kindle/run.py`: the real program with stand-ins for the Kindle's tools and Spotify | Pass on x86 and emulated ARM |
 | Headphones on Bluetooth and USB-C, connected, removed and swapped | The same, with stand-ins for the Kindle's sound service and its USB-C port | Pass |
-| Tools of the Kindle that hang, fail or end, and a cable that comes in the middle of setup | The same | Pass |
+| Tools of the Kindle that hang, fail, end or finish after Spindle was killed, and a cable that comes in the middle of setup | The same | Pass |
 | Everything with a state or shared memory | `make models`, see below | Pass |
 | Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
 | What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 52 wake-ups a second, the same behind a book |
 | Memory | The most Spindle uses in every scenario, which may not pass 40 MB | At most 13 MB |
 | An hour of constant use | `make soak`: new songs with artwork, headphones swapped, the player killed | 10,218 actions without an error; memory stayed at about 11 MB, with 18 or 19 open files and 15 threads |
 | Left alone for twelve minutes | `make idle`: nine states, such as paused, closed, behind a book, offline or signed out | Memory stays the same, and Spindle ends by itself after ten minutes where it should |
-| The tests themselves | `tests/planted.py` plants 100 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 115 bugs, one at a time | Every bug is noticed |
 | Install, update, repair, uninstall, full storage, damaged files, power lost at every step | `kindle/test.py`, also with the Kindle's own shell | Pass |
-| The installer: a check, a first install, updates, repairs, a full or wrong Kindle, wrong keys, a refused or skipped sign-in, the cable pulled at every step, removal | `kindle/test_install.py`, in a real terminal on Linux, with stand-ins for the drive, the browser and a Mac's programs | Pass |
+| The installer: a check, a first install, updates, repairs, a full or wrong Kindle, another Kindle connected halfway, wrong keys, a refused or skipped sign-in, the cable pulled at every step, removal | `kindle/test_install.py`, in a real terminal on Linux, with stand-ins for the drive, the browser and a Mac's programs | Pass |
 | From the installer to the library | The real installer, then the real program with what it left, in `app/tests/kindle/run.py` | Pass |
 | Spotify's player starts with the packaged C library | Emulated ARM, on a Linux 4.9 kernel like the Kindle's | Pass, up to waiting for pairing |
 

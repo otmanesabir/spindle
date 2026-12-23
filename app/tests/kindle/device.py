@@ -2,11 +2,13 @@
 """Stands in for the Kindle's own tools. Its state is a folder of small files a test can change.
 
 It is called under the name of the tool it replaces. A file called `fail-<tool>` makes that tool
-fail, `hang-<tool>` makes it hang, and every call is written to `calls`.
+fail, `hang-<tool>` makes it hang, and every call is written to `calls`. `late-insmod` holds the
+seconds that loading an add-on takes. As in a real kernel, nothing can stop it meanwhile.
 """
 
 import os
 import pathlib
+import signal
 import sys
 import time
 
@@ -71,6 +73,10 @@ elif tool in ("insmod", "rmmod"):
     modules = pathlib.Path(os.environ["SPINDLE_TEST_ROOT"]) / "proc/modules"
     others = [line for line in modules.read_text().splitlines() if not line.startswith("spindle_port ")]
     if tool == "insmod":
+        if late := read("late-insmod"):
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            (state / "in the kernel").touch()
+            time.sleep(float(late))
         assert pathlib.Path(arguments[0]).read_bytes()[:4] == b"\x7fELF"
         others.append("spindle_port 16384 0 - Live")
     draft = modules.with_suffix(".new")

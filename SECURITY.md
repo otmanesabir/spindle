@@ -9,8 +9,9 @@ Please report problems privately through GitHub's **Report a vulnerability** but
 - **Your sign-in** is stored in `/var/local/spindle`, readable only by the system user and not
   visible over USB. Uninstalling deletes it. You can also end it in your Spotify account.
 - **The sign-in file** that Spindle puts on the USB drive holds a link, and for a moment a one-time
-  code. Neither works without a secret that stays in `/var/local/spindle`. What a computer writes
-  there is treated as untrusted, and both files are deleted after signing in.
+  code. The code does not work without a secret that stays in `/var/local/spindle`, unless a program
+  replaced the link before you opened it (see below). What a computer writes there is treated as
+  untrusted, and both files are deleted after signing in.
 - **Signing in with the installer** is weaker in one way. The installer runs before Spindle has a
   secret of its own, so it makes one, and `spindle/sign-in.txt` holds the one-time code *and* its
   secret from the moment you press Agree until Spindle first starts. Whoever reads the drive in that
@@ -34,7 +35,10 @@ Please report problems privately through GitHub's **Report a vulnerability** but
   player, and could choose it first with another account. Do this at home, not on a public network.
 - **USB-C headphones** need a small add-on in the Kindle's kernel. It is loaded only if you turned
   this on, only into the exact kernel it was made for, and only if its checksum matches the one built
-  into Spindle.
+  into Spindle. The switch is the file `usb-c.txt` in the `spindle` folder of the USB drive, so any
+  program that can write to the drive can turn it on.
+- **The installer** stays with the Kindle it started with. If another one is connected in between, or
+  the serial number cannot be read again, it stops before it writes anything.
 - **Spotify's player** is downloaded over HTTPS from Spotify. Spotify publishes no checksum, so
   Spindle cannot check it further. It is downloaded again only when you press Update or when the
   installed copy no longer runs.
@@ -43,8 +47,13 @@ Please report problems privately through GitHub's **Report a vulnerability** but
 
 - A program on any computer you connect the Kindle to can change what is on its USB drive, including
   Spindle itself and the account it signs in to. Connect it only to computers you trust.
-- The sign-in file on the drive is a program that runs on your computer. If somebody else had the
-  Kindle or its drive, do not open it. Run the installer again instead and choose to sign in.
+- `Sign in to Spotify.command` on the drive is a program. A computer the Kindle was connected to
+  earlier could have changed it, so do not open it. The installer signs you in without running
+  anything from the drive.
+- The installer uses the link in that file. If a program has put its own link there, it can use the
+  sign-in you agree to, which means seeing your library and controlling playback. The installer shows
+  the link's Client ID, but a link can be false even if that is right. If you are in doubt, remove
+  Spindle's access in your Spotify account.
 - Spindle runs as root, like other software on a jailbroken Kindle. So does Spotify's player.
 - Anyone who holds a jailbroken Kindle can read what is on it, including the sign-in.
 - A jailbroken Kindle misses some protections of an ordinary one.

@@ -1,7 +1,9 @@
 #!/usr/bin/perl
-# Signs Spindle in to Spotify. Spindle puts this file on your Kindle; open it on a Mac.
+# Signs Spindle in to Spotify. Spindle puts this file on your Kindle, and its installer reads the
+# link below without running anything here. Prefer that: any computer the Kindle was connected to
+# could have changed this file.
 #
-# It opens Spotify's page in your browser, waits for the answer on this Mac only, and saves a
+# On its own it opens Spotify's page in your browser, waits for the answer on this Mac only, and saves a
 # one-time code next to this file. The code is useless without a secret that stays on the Kindle.
 
 use strict;

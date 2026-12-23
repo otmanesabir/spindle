@@ -136,7 +136,9 @@ def installs_and_removes_only_its_own_files(drive):
     (drive.folder / "cache/music").write_text("x")
     for name in ("Sign in to Spotify.command", "sign-in-code.txt", "sign-in.txt"):
         (drive.folder / name).write_text("x")
+    for name in ("Sign in to Spotify.command", "setup.txt", "package", "Uninstall Spindle.sh"):
         (drive.folder / f"._{name}").write_text("x")
+    (drive.folder / ".DS_Store").write_text("x")
     (drive.usb / "documents/Spindle.sh.new").write_text("x")
     (drive.usb / "documents/._Spindle.sh").write_text("x")
     assert (drive.home / "port.ko").read_bytes() == (PACKAGE / "spindle/package/port.ko").read_bytes()

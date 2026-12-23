@@ -47,6 +47,7 @@ An AI agent can guide you through it with [this skill](skills/install-spindle/SK
   minutes without music, because Spotify's player uses power even when it is quiet.
 - Changing or losing headphones pauses the music. Press play to go on with the new ones.
 - Close the cover and the music keeps playing.
+- The volume begins at 30% each time Spindle starts.
 - Music needs Wi-Fi. Spotify offers no downloads for players like this one, so there is no
   offline mode.
 

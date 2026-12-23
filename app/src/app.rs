@@ -155,7 +155,7 @@ fn explain(failure: &Failure) -> String {
     match failure {
         Failure::Expired => "Your Spotify sign-in has expired.".into(),
         Failure::Refused => "The sign-in came too late or was used before. Connect your Kindle \
-             again, open “Sign in to Spotify” once more, and eject the Kindle right after."
+             again and run Spindle’s installer once more. Tap Spindle right after."
             .into(),
         Failure::Network(reason) => reason.clone(),
     }
@@ -209,9 +209,9 @@ fn setup_view(setup: &Setup) -> View {
         ),
         Setup::SignIn => notice(
             "Sign in to see your library",
-            "Connect your Kindle to your Mac with a USB cable. In its Spindle folder, open “Sign \
-             in to Spotify”. When the page says so, eject the Kindle.\nWithout signing in, you \
-             can choose Spindle in Spotify on your phone and play music from there.",
+            "Connect your Kindle to your computer with a USB cable and run Spindle’s installer \
+             there again. It opens Spotify’s page and ejects the Kindle.\nWithout signing in, \
+             you can choose Spindle in Spotify on your phone and play music from there.",
             None,
         ),
         Setup::Done => library,
@@ -481,7 +481,7 @@ impl App {
                 }
                 vec![Effect::Rest]
             }
-            Event::Kindle(kindle::Event::Awake) => Vec::new(),
+            Event::Kindle(kindle::Event::Awake | kindle::Event::NotCharging) => Vec::new(),
             Event::Headphones(trouble) => {
                 self.say(match trouble {
                     Trouble::Unpowered => "Your Kindle can’t power these USB-C headphones",

@@ -61,8 +61,13 @@ pub enum Trouble {
 /// What the rest of Spindle asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Ask {
-    /// Nothing is connected, as far as the asker knows.
+    /// The owner may want to use headphones now.
     Look,
+    /// The Kindle says that nothing is connected any more. It also says so after Spindle has let go
+    /// of headphones, so this only goes on with a search that had to wait.
+    Free,
+    /// The search cannot begin, because something else has the port or the sound.
+    Busy,
     /// Other headphones are connected. Headphones already in use here stay.
     Taken,
     /// The Kindle is about to sleep.
@@ -73,8 +78,10 @@ pub enum Ask {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stage {
-    /// Nothing is changed and nothing is looked at.
+    /// Nothing is changed and nothing is looked at, until the owner does something.
     Resting,
+    /// The same, until other headphones or a charger are gone.
+    Waiting,
     /// The chip looks. Counts how often it has seen something that takes no power.
     Looking(u8),
     /// The port is turned around and no sound device has appeared yet.
@@ -116,11 +123,11 @@ const SETTLED: u8 = 5;
 /// Decides what to do about what the port says. Anything doubtful ends in `Resting`, so nothing is
 /// ever tried over and over.
 pub fn next(stage: Stage, plug: Plug) -> (Stage, &'static [Act]) {
-    use Stage::{Attached, Checking, Joining, Looking, Resting};
+    use Stage::{Attached, Checking, Joining, Looking, Resting, Waiting};
     match (stage, plug) {
-        (Resting, _) => (Resting, &[]),
+        (Resting | Waiting, _) => (stage, &[]),
         (Looking(_), Plug::Empty) => (Looking(0), &[]),
-        (Looking(_), Plug::Supply) => (Resting, &[Act::LetGo]),
+        (Looking(_), Plug::Supply) => (Waiting, &[Act::LetGo]),
         (Looking(doubts), Plug::Idle) if doubts + 1 < DOUBTS => (Looking(doubts + 1), &[]),
         (Looking(_), Plug::Idle) => (Checking(0, Trouble::Unpowered), &[Act::LetGo]),
         (Looking(_), Plug::Powered | Plug::Sound) => (Joining(0), &[Act::Join]),
@@ -130,7 +137,7 @@ pub fn next(stage: Stage, plug: Plug) -> (Stage, &'static [Act]) {
         (Attached(polls), Plug::Sound) => (Attached((polls + 1).min(SETTLED)), &[]),
         (Attached(SETTLED), _) => (Looking(0), &[Act::LetGo, Act::Tell, Act::Look]),
         (Attached(_), _) => (Checking(0, Trouble::Silent), &[Act::LetGo, Act::Tell]),
-        (Checking(..), Plug::Supply) => (Resting, &[]),
+        (Checking(..), Plug::Supply) => (Waiting, &[]),
         (Checking(0, trouble), _) => (Checking(1, trouble), &[]),
         (Checking(_, trouble), _) => (Resting, explain(trouble)),
     }
@@ -146,11 +153,13 @@ fn explain(trouble: Trouble) -> &'static [Act] {
 
 /// `Check` only makes the next look come sooner, so it is not decided here.
 pub fn asked(stage: Stage, ask: Ask) -> (Stage, &'static [Act]) {
+    use Stage::{Attached, Checking, Joining, Looking, Resting, Waiting};
     match (stage, ask) {
-        (Stage::Resting, Ask::Look) => (Stage::Looking(0), &[Act::Look]),
-        (Stage::Looking(_) | Stage::Joining(_), Ask::Taken | Ask::Rest)
-        | (Stage::Attached(_), Ask::Rest) => (Stage::Resting, &[Act::LetGo]),
-        (Stage::Checking(..), Ask::Taken | Ask::Rest) => (Stage::Resting, &[]),
+        (Resting | Waiting, Ask::Look) | (Waiting, Ask::Free) => (Looking(0), &[Act::Look]),
+        (Resting, Ask::Busy) => (Waiting, &[]),
+        (Looking(_) | Joining(_), Ask::Taken) => (Waiting, &[Act::LetGo]),
+        (Looking(_) | Joining(_) | Attached(_), Ask::Rest) => (Resting, &[Act::LetGo]),
+        (Waiting, Ask::Rest) | (Checking(..), Ask::Taken | Ask::Rest) => (Resting, &[]),
         _ => (stage, &[]),
     }
 }
@@ -177,16 +186,25 @@ impl Port<'_> {
     pub fn watch(&self, asks: &Receiver<Ask>) {
         let mut stage = Stage::Resting;
         loop {
+            let idle = matches!(stage, Stage::Resting | Stage::Waiting);
             let ask = match stage {
-                Stage::Resting => asks.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                _ if idle => asks.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 _ => asks.recv_timeout(POLL),
             };
-            let (wanted, acts) = match ask {
-                Ok(Ask::Look) if stage == Stage::Resting && !self.may_look() => continue,
+            let (mut wanted, mut acts) = match ask {
+                Ok(Ask::Check) if idle => continue,
                 Ok(Ask::Check) | Err(RecvTimeoutError::Timeout) => next(stage, plug(stage)),
                 Ok(ask) => asked(stage, ask),
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            if idle && acts == [Act::Look] {
+                if !self.allowed() {
+                    continue;
+                }
+                if busy() {
+                    (wanted, acts) = asked(stage, Ask::Busy);
+                }
+            }
             let mut done = true;
             for &act in acts {
                 if done || act == Act::Tell {
@@ -197,9 +215,8 @@ impl Port<'_> {
         }
     }
 
-    fn may_look(&self) -> bool {
-        let other = matches!(kindle::output(), Some(Output::Bluetooth | Output::Usb));
-        self.switch.exists() && right_kernel() && !other
+    fn allowed(&self) -> bool {
+        self.switch.exists() && right_kernel()
     }
 
     /// Returns false when it is better to stop here.
@@ -259,6 +276,11 @@ impl Port<'_> {
     }
 }
 
+fn busy() -> bool {
+    matches!(kindle::output(), Some(Output::Bluetooth | Output::Usb))
+        || Chip::open().is_some_and(|chip| chip.supplied())
+}
+
 // ------------------------------------------------------------------ the port itself
 
 /// Where a file of the system is. Tests have their own.
@@ -284,7 +306,11 @@ fn passed(_step: &str) {
 }
 
 fn soon(ready: impl Fn() -> bool) -> bool {
-    let end = Instant::now() + TURN;
+    within(TURN, ready)
+}
+
+fn within(limit: Duration, ready: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + limit;
     while !ready() {
         if Instant::now() >= end {
             return false;
@@ -467,6 +493,17 @@ fn loaded() -> bool {
     modules.lines().any(|line| line.split(' ').next() == Some(ADD_ON))
 }
 
+/// Whether an add-on is there that nobody has written down. The `insmod` of a Spindle that was
+/// killed may have finished later.
+pub fn left_turned() -> bool {
+    loaded() && right_kernel()
+}
+
+/// Waits a moment for an `insmod` that is still at work. Nothing can stop one inside the kernel.
+pub fn turns_late() -> bool {
+    right_kernel() && soon(loaded)
+}
+
 /// The first thing about the port that is not as it normally is.
 fn unusual() -> Option<String> {
     let Some(chip) = Chip::open() else { return Some("no chip".into()) };
@@ -548,11 +585,18 @@ pub fn leave() -> bool {
     let usual = || chip.supplied() || chip.setting("usb_swc").as_deref() == Some("11");
     let lines = usual() || (chip.set("usb_swc", "11") && soon(usual));
     passed("lines back");
-    if loaded() {
-        tool("rmmod", ADD_ON.as_ref());
-    }
-    passed("unloaded");
-    let gone = soon(|| !loaded() && !hosts());
+    // An add-on that is still starting refuses to go.
+    let end = Instant::now() + TURN;
+    let gone = loop {
+        if loaded() {
+            tool("rmmod", ADD_ON.as_ref());
+        }
+        passed("unloaded");
+        let gone = within(Duration::from_secs(1), || !loaded() && !hosts());
+        if gone || Instant::now() >= end {
+            break gone;
+        }
+    };
     lines && gone
 }
 
@@ -573,6 +617,7 @@ mod tests {
     fn describe(stage: Stage, port: &str) -> String {
         let (name, count, trouble) = match stage {
             Stage::Resting => ("resting", 0, None),
+            Stage::Waiting => ("waiting", 0, None),
             Stage::Looking(count) => ("looking", count, None),
             Stage::Joining(count) => ("joining", count, None),
             Stage::Attached(count) => ("attached", count, None),
@@ -593,8 +638,9 @@ mod tests {
             if !seen.insert((before, port)) {
                 continue;
             }
-            let looks = PLUGS.iter().filter(|_| before != Stage::Resting);
-            let asks = [Ask::Look, Ask::Taken, Ask::Rest];
+            let idle = matches!(before, Stage::Resting | Stage::Waiting);
+            let looks = PLUGS.iter().filter(|_| !idle);
+            let asks = [Ask::Look, Ask::Free, Ask::Busy, Ask::Taken, Ask::Rest];
             let steps = looks
                 .map(|&plug| (format!("{plug:?}"), next(before, plug)))
                 .chain(asks.map(|ask| (format!("{ask:?}"), asked(before, ask))));

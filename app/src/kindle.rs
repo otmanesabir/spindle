@@ -35,6 +35,8 @@ pub enum Event {
     Sleeping,
     /// The screen is on again, or a charger has been unplugged.
     Awake,
+    /// The charger is gone. It may also say so when Spindle has let go of headphones.
+    NotCharging,
 }
 
 /// Where the Kindle sends sound.
@@ -244,6 +246,14 @@ impl Changes {
         self.made.iter().copied().filter(|&change| which(change)).collect()
     }
 
+    /// Something that is there although nobody has written it down.
+    pub fn found(&mut self, change: Change) {
+        if !self.made.contains(&change) {
+            self.made.push(change);
+            let _ = self.save();
+        }
+    }
+
     pub fn forget(&mut self, gone: &[Change]) {
         self.made.retain(|change| !gone.contains(change));
         let _ = self.save();
@@ -282,7 +292,8 @@ impl Changes {
     }
 
     pub fn close_doors(&mut self) -> bool {
-        self.undo(|change| matches!(change, Change::Door(..)))
+        let door = |change| matches!(change, Change::Door(..));
+        self.left(door).is_empty() || self.undo(door)
     }
 }
 
@@ -376,8 +387,11 @@ impl Watcher {
             Some(Event::Output(output().unwrap_or(Output::Nothing)))
         });
         let power = watch(POWER, "readyToSuspend,outOfScreenSaver,notCharging", |line| {
-            let sleeping = line.starts_with("readyToSuspend");
-            Some(if sleeping { Event::Sleeping } else { Event::Awake })
+            Some(match line.split_whitespace().next()? {
+                "readyToSuspend" => Event::Sleeping,
+                "notCharging" => Event::NotCharging,
+                _ => Event::Awake,
+            })
         });
         let drive = watch(DRIVE, DRIVE_EVENTS, |line| {
             let name = line.split_whitespace().next()?;

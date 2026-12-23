@@ -90,12 +90,14 @@ fn connect(host: &str) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// Whether Spotify itself answers. A network with a sign-in page of its own also takes connections.
 pub fn reachable() -> bool {
     #[cfg(debug_assertions)]
     if let Some(offline) = std::env::var_os("SPINDLE_TEST_OFFLINE") {
         return !Path::new(&offline).exists();
     }
-    connect("api.spotify.com").is_ok()
+    let host = "api.spotify.com";
+    connect(host).and_then(|stream| secure(host, stream)).is_ok()
 }
 
 pub fn send(request: &Request) -> io::Result<Reply> {
@@ -131,12 +133,22 @@ fn open(host: &str) -> io::Result<Box<dyn Stream>> {
     if let Ok(address) = std::env::var("SPINDLE_TEST_SERVER") {
         return Ok(Box::new(TcpStream::connect(address)?));
     }
-    let stream = connect(host)?;
+    Ok(Box::new(secure(host, connect(host)?)?))
+}
+
+/// Returns once the server has shown its certificate.
+fn secure(
+    host: &str,
+    mut stream: TcpStream,
+) -> io::Result<StreamOwned<ClientConnection, TcpStream>> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let name = ServerName::try_from(host.to_owned()).map_err(|_| invalid("not a valid host"))?;
-    let tls = ClientConnection::new(config()?, name).map_err(io::Error::other)?;
-    Ok(Box::new(StreamOwned::new(tls, stream)))
+    let mut tls = ClientConnection::new(config()?, name).map_err(io::Error::other)?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut stream)?;
+    }
+    Ok(StreamOwned::new(tls, stream))
 }
 
 fn ask(request: &Request) -> io::Result<Input> {
@@ -286,6 +298,18 @@ mod tests {
             parse(b"HTTP/1.1 429 No\r\nretry-after: 7\r\nContent-Length: 0\r\n\r\n").unwrap();
         assert_eq!((busy.status, busy.retry_after), (429, Some(7)));
         assert!(parse(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap().body.is_empty());
+    }
+
+    #[test]
+    fn only_a_server_with_a_certificate_counts() {
+        for answer in [&b""[..], b"HTTP/1.1 302 Found\r\nLocation: http://login.example/\r\n\r\n"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (mut visitor, _) = listener.accept().unwrap();
+            visitor.write_all(answer).unwrap();
+            visitor.shutdown(std::net::Shutdown::Write).unwrap();
+            assert!(secure("api.spotify.com", stream).is_err());
+        }
     }
 
     #[test]

@@ -86,6 +86,7 @@ class Computer:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         self.process, self.text, self.seen, self.changes = None, "", 0, {}
+        self.limit = None
 
     def serial(self, *serials):
         shutil.rmtree(self.root / "usb", ignore_errors=True)
@@ -132,7 +133,8 @@ class Computer:
     def command(self, *arguments, package=True):
         """The program comes out of a command, as it would from curl."""
         given = ("--package", str(self.package)) if package else ()
-        return ["sh", "-c", 'file=$1; shift; perl -e "$(cat "$file")" -- "$@"', "sh",
+        limit = ["prlimit", f"--as={self.limit}"] if self.limit else []
+        return [*limit, "sh", "-c", 'file=$1; shift; perl -e "$(cat "$file")" -- "$@"', "sh",
                 str(self.program()), *arguments, *given]
 
     def check(self, **options):
@@ -745,6 +747,62 @@ def silent_visitors_do_not_hold_up_the_sign_in(computer):
     computer.ends()
     for visitor in silent:
         visitor.close()
+
+
+def another_kindle_is_never_written_to(computer):
+    """The owner has agreed to one Kindle, and then connects another one."""
+    away, other = computer.root / "away", "G00999" + "0" * 10
+
+    def swaps(prompt, serial=other):
+        computer.sees(prompt)
+        if prompt == "Key:":
+            wait(lambda: not computer.echoes(), "a hidden prompt")
+        computer.kindle.rename(away)
+        computer.serial(serial) if serial else computer.serial()
+        computer.plug()
+        return computer.files(computer.kindle)
+
+    def refuses(before):
+        computer.sees("another Kindle than before")
+        computer.ends(1)
+        assert computer.files(computer.kindle) == before, "it was written to"
+        shutil.rmtree(computer.kindle)
+        away.rename(computer.kindle)
+        computer.serial(SERIAL)
+
+    computer.plug().start().to_the_key()
+    before = swaps("Key:")
+    computer.types(KEY + "\n").pastes("Client ID:", CLIENT + "\n")
+    refuses(before)
+    computer.start().sees("This copies").types("\n")
+    before = swaps("Press Return to go on")
+    computer.types("\n")
+    refuses(before)
+    computer.start().to_the_key().pastes("Key:", KEY + "\n").pastes("Client ID:", CLIENT + "\n")
+    query = computer.page()
+    before = swaps("Sign in later", None)
+    computer.agrees(query)
+    refuses(before)
+    computer.start().to_the_key().sees("press Return")
+    before = swaps("Key:")
+    computer.types("\n")
+    refuses(before)
+    computer.start("--remove", package=False)
+    before = swaps("Go on?")
+    computer.types("y\n")
+    refuses(before)
+
+
+def huge_files_on_the_drive_do_no_harm(computer):
+    computer.plug()
+    (computer.kindle / "spindle").mkdir()
+    for name in ("setup.txt", "setup.txt.new", SCRIPT):
+        with open(computer.kindle / "spindle" / name, "wb") as file:
+            file.truncate(1 << 30)
+    computer.limit = 400 << 20
+    assert computer.check()["next"] == "install"
+    computer.start().installs()
+    computer.ends()
 
 
 def removing_is_prepared(computer):

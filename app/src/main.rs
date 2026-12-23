@@ -43,7 +43,14 @@ fn places() -> std::io::Result<run::Places> {
 }
 
 fn restore(folder: &settings::Folder) -> std::io::Result<()> {
-    match run::changes(folder).undo(|_| true) {
+    let mut changes = run::changes(folder);
+    let turning =
+        !changes.left(|change| change == kindle::Change::Host).is_empty() && !port::left_turned();
+    let mut done = changes.undo(|_| true);
+    if turning && port::turns_late() {
+        done &= run::changes(folder).undo(|_| true);
+    }
+    match done {
         true => Ok(()),
         false => Err(std::io::Error::other("something could not be put back")),
     }

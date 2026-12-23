@@ -10,7 +10,8 @@ Patience == 8    \* looks at something with power that is no sound device
 Settled == 5     \* looks after which headphones have clearly worked
 
 VARIABLES
-    stage,      \* "resting", "looking", "joining", "attached" or "checking"
+    stage,      \* "resting" until the owner does something, "waiting" until something else has
+                \* gone, "looking", "joining", "attached" or "checking"
     count,      \* how many looks this stage has lasted, where that matters
     trouble,    \* what the owner is told after checking
     port,       \* what is changed: "usual", "looks", or "turned" with the add-on loaded
@@ -20,10 +21,11 @@ VARIABLES
 vars == <<stage, count, trouble, port, event, effects>>
 
 Plugs == {"empty", "supply", "idle", "powered", "sound"}
-Asks == {"look", "taken", "rest"}
+Asks == {"look", "free", "busy", "taken", "rest"}
+Idle == {"resting", "waiting"}
 
 TypeOK ==
-    /\ stage \in {"resting", "looking", "joining", "attached", "checking"}
+    /\ stage \in {"resting", "waiting", "looking", "joining", "attached", "checking"}
     /\ count \in 0..Patience
     /\ trouble \in {"none", "unpowered", "silent"}
     /\ port \in {"usual", "looks", "turned"}
@@ -45,7 +47,7 @@ LetGo(to, why, also) ==
 Looking(plug) ==
     /\ stage = "looking"
     /\ CASE plug = "empty" -> Go("looking", 0, "none") /\ effects' = {} /\ UNCHANGED port
-         [] plug = "supply" -> LetGo("resting", "none", {})
+         [] plug = "supply" -> LetGo("waiting", "none", {})
          [] plug = "idle" /\ count + 1 < Doubts -> Go("looking", count + 1, "none") /\ effects' = {} /\ UNCHANGED port
          [] plug = "idle" /\ count + 1 >= Doubts -> LetGo("checking", "unpowered", {})
          [] plug \in {"powered", "sound"} -> Go("joining", 0, "none") /\ port' = "turned" /\ effects' = {"join"}
@@ -68,7 +70,7 @@ Attached(plug) ==
 Checking(plug) ==
     /\ stage = "checking"
     /\ UNCHANGED port
-    /\ CASE plug = "supply" -> Go("resting", 0, "none") /\ effects' = {}
+    /\ CASE plug = "supply" -> Go("waiting", 0, "none") /\ effects' = {}
          [] plug # "supply" /\ count = 0 -> Go("checking", 1, trouble) /\ effects' = {}
          [] plug # "supply" /\ count > 0 -> Go("resting", 0, "none") /\ effects' = {IF trouble = "silent" THEN "explain silent" ELSE "explain unpowered"}
 
@@ -78,12 +80,17 @@ See(plug) ==
 
 Ask(what) ==
     /\ event' = what
-    /\ CASE what = "look" /\ stage = "resting" -> Go("looking", 0, "none") /\ port' = "looks" /\ effects' = {"look"}
-         [] what = "look" /\ stage # "resting" -> Stay
-         [] what = "taken" /\ stage \in {"resting", "attached"} -> Stay
+    /\ CASE what = "look" /\ stage \in Idle -> Go("looking", 0, "none") /\ port' = "looks" /\ effects' = {"look"}
+         [] what = "free" /\ stage = "waiting" -> Go("looking", 0, "none") /\ port' = "looks" /\ effects' = {"look"}
+         [] what = "busy" /\ stage = "resting" -> Go("waiting", 0, "none") /\ effects' = {} /\ UNCHANGED port
+         [] what = "look" /\ stage \notin Idle -> Stay
+         [] what = "free" /\ stage # "waiting" -> Stay
+         [] what = "busy" /\ stage # "resting" -> Stay
+         [] what = "taken" /\ stage \in {"resting", "waiting", "attached"} -> Stay
          [] what = "rest" /\ stage = "resting" -> Stay
+         [] what = "rest" /\ stage = "waiting" -> Go("resting", 0, "none") /\ effects' = {} /\ UNCHANGED port
          [] what \in {"taken", "rest"} /\ stage = "checking" -> Go("resting", 0, "none") /\ effects' = {} /\ UNCHANGED port
-         [] what = "taken" /\ stage \in {"looking", "joining"} -> LetGo("resting", "none", {})
+         [] what = "taken" /\ stage \in {"looking", "joining"} -> LetGo("waiting", "none", {})
          [] what = "rest" /\ stage \in {"looking", "joining", "attached"} -> LetGo("resting", "none", {})
 \* END ACTIONS
 
@@ -93,13 +100,13 @@ Next == (\E plug \in Plugs: See(plug)) \/ (\E what \in Asks: Ask(what))
 Spec == Init /\ [][Next]_vars /\ WF_vars(\E plug \in Plugs: See(plug))
 ----------------------------------------------------------------------------
 Did(what) == what \in effects'
-Poll == event' \in Plugs /\ stage # "resting"
+Poll == event' \in Plugs /\ stage \notin Idle
 
 \* The port is only changed while Spindle looks for headphones or uses them.
-AsItWas == port = "usual" <=> stage \in {"resting", "checking"}
+AsItWas == port = "usual" <=> stage \in {"resting", "waiting", "checking"}
 OnlyThen == port = "turned" <=> stage \in {"joining", "attached"}
 Counted ==
-    /\ (stage = "resting" => count = 0)
+    /\ (stage \in Idle => count = 0)
     /\ (stage = "looking" => count < Doubts)
     /\ (stage = "joining" => count < Patience)
     /\ (trouble # "none" <=> stage = "checking")
@@ -111,7 +118,9 @@ OnlyWhenPowered == [][
 \* Whatever looks like a charger or computer gets a port that supplies nothing.
 SupplyWins == [][Poll /\ event' = "supply" /\ (stage # "attached" \/ count < Settled) => port' = "usual"]_vars
 Unplugged == [][Poll /\ port = "turned" /\ event' \in {"empty", "supply", "idle"} => port' # "turned"]_vars
-Sleeps == [][event' = "rest" => port' = "usual"]_vars
+
+\* Asleep, nothing that the Kindle reports starts a search.
+Sleeps == [][event' = "rest" => port' = "usual" /\ stage' = "resting"]_vars
 
 \* Other headphones end the search, but never the ones in use.
 Taken == [][event' = "taken" => IF stage = "attached" THEN stage' = stage ELSE port' = "usual"]_vars
@@ -132,8 +141,20 @@ Explained == [][
     /\ (Did("explain silent") <=> stage = "checking" /\ trouble = "silent" /\ count = 1 /\ Poll /\ event' # "supply")
     /\ (stage' = "checking" /\ stage # "checking" =>
             trouble' = IF port = "turned" THEN "silent" ELSE "unpowered")]_vars
-OnlyWhenAsked == [][stage = "resting" /\ stage' # "resting" => event' = "look"]_vars
-Asked == [][event' = "look" /\ stage = "resting" => port' = "looks"]_vars
+OnlyWhenAsked == [][
+    /\ (Did("explain unpowered") \/ Did("explain silent") => stage' = "resting")
+    /\ (stage = "resting" /\ port' # "usual" => event' = "look")
+    /\ (stage = "resting" /\ stage' = "waiting" => event' = "busy")
+    /\ (stage = "waiting" /\ port' # "usual" => event' \in {"look", "free"})]_vars
+Asked == [][
+    /\ (event' = "look" /\ stage \in Idle => port' = "looks")
+    /\ (event' = "free" /\ stage = "waiting" => port' = "looks")]_vars
+
+\* What had to wait goes on by itself once other headphones or a charger are gone.
+Waits == [][
+    /\ (event' = "busy" /\ stage \in Idle => stage' = "waiting")
+    /\ (event' = "taken" /\ stage \in {"waiting", "looking", "joining"} => stage' = "waiting")
+    /\ (Poll /\ event' = "supply" /\ stage \in {"looking", "checking"} => stage' = "waiting")]_vars
 
 \* One odd answer is not enough to give up, and an empty port is watched for as long as it takes.
 Patient == [][

@@ -38,6 +38,7 @@ my %paperwhite_11 = map { $_ => 1 } qw(1Q0 1PX 1VD 21A 2BJ 2DK 1LG 219 2BH);
 my $tried_firmware = '5.19.2';
 my $music_kb = 130_000;
 my $code_lasts = 8 * 60;
+my ($longest_file, $longest_secret) = (16 << 20, 64 << 10);
 
 my ($task, $given_package, $given_kindle) = ('install');
 my ($terminal, $terminal_mode, $download, $state, $connected, @visitors);
@@ -142,10 +143,12 @@ sub no_link {
     }
 }
 
+# Anything could have put a huge file on the drive. One counts as empty, so it is replaced.
 sub content {
     my ($path) = @_;
     no_link($path);
     return if !-f $path;
+    return '' if -s _ > $longest_file;
     open(my $in, '<:raw', $path) or return;
     local $/;
     return scalar <$in>;
@@ -197,6 +200,7 @@ sub erase {
     my ($path) = @_;
     no_link($path);
     my $size = -s $path;
+    $size = $longest_secret if ($size // 0) > $longest_secret;
     if ($size && open(my $out, '+<:raw', $path)) {
         print $out ' ' x $size;
         $out->flush && $out->sync;
@@ -291,8 +295,8 @@ sub find_kindle {
     return (undef, 'not connected');
 }
 
-# Only three characters of the serial number are looked at. It is not shown or kept.
-sub model {
+# The serial number tells Kindles apart. It is not shown or saved.
+sub serial {
     my @serials;
     if ($mac) {
         for my $device (split /\+-o /, `ioreg -p IOUSB -l -w 0 2> /dev/null`) {
@@ -305,8 +309,22 @@ sub model {
             push @serials, content("$device/serial") // '';
         }
     }
-    return 'unknown' if @serials != 1 || $serials[0] !~ /^G\w\w(\w{3})/;
-    return $paperwhite_11{$1} ? 'paperwhite 11' : 'other';
+    return @serials == 1 && $serials[0] =~ /^(G\w{5,})/ ? $1 : '';
+}
+
+sub model {
+    my $serial = serial();
+    return 'unknown' if $serial eq '';
+    return $paperwhite_11{substr($serial, 3, 3)} ? 'paperwhite 11' : 'other';
+}
+
+# Called after each question and before each change, because another Kindle may be connected by then.
+sub same_kindle {
+    my ($mine) = @_;
+    my $serial = serial();
+    $mine->{serial} //= $serial;
+    return if $serial eq $mine->{serial} && ($serial ne '' || !$mine->{away});
+    die "This may be another Kindle than before, so nothing more was written to it.\n";
 }
 
 sub free_kb {
@@ -571,7 +589,8 @@ sub sign_in {
         return if $mine->{later} || !(defined $asked || $mine->{client});
         $client //= $mine->{client};
         print "\nNow sign in to Spotify in your browser and press Agree, so your library shows up on the\n",
-            "Kindle. Your password goes to Spotify only. The app's Client ID is $client.\n\n",
+            "Kindle. Your password goes to Spotify only. The app's Client ID is $client.\n",
+            defined $asked ? "That comes from the Kindle's drive. If it is not your own app, type s and Return.\n" : '', "\n",
             "  Page closed?                      Press Return here to open it again.\n",
             defined $asked ? '' : "  \"Invalid client\"?                 Type c and Return to enter the Client ID again.\n",
             "  Redirect address is wrong?        Add $redirect to your app at\n",
@@ -598,6 +617,7 @@ sub sign_in {
             }
         }
     }
+    same_kindle($mine);
     if (defined $mine->{verifier}) {
         put("$folder/sign-in.txt", "client_id = $mine->{client}\ncode = $mine->{code}\nverifier = $mine->{verifier}\n");
     } else {
@@ -649,6 +669,7 @@ sub ask_client {
 
 sub write_setup {
     my ($folder, $mine) = @_;
+    same_kindle($mine);
     put("$folder/setup.txt", "soloist_key = $mine->{key}\nclient_id = $mine->{client}\n");
 }
 
@@ -779,6 +800,7 @@ sub eject {
 
 sub install_on {
     my ($drive, $mine) = @_;
+    same_kindle($mine);
     my $seen = look($drive, $mine->{package}, $mine->{took_key});
     if ($seen->{key} eq 'unclear') {
         $mine->{took_key} = agreed('Spindle is already on this Kindle. Has it played music there before?') ? 1 : 0;
@@ -786,6 +808,7 @@ sub install_on {
     }
     approve($seen, $mine);
     return remove_from($drive, $mine) if $mine->{choice} eq 'remove';
+    same_kindle($mine);
     erase("$drive/spindle/$_.new") for 'setup.txt', 'sign-in.txt', 'sign-in-code.txt';
     if ($seen->{key} eq 'used') {
         erase("$drive/spindle/setup.txt");
@@ -796,6 +819,7 @@ sub install_on {
         ask_client($mine) if !defined $mine->{client};
         write_setup("$drive/spindle", $mine);
     }
+    same_kindle($mine);
     copy_package($seen, $mine->{package});
     set_usb_c($drive, $mine) if defined $mine->{usb_c};
     sign_in($seen, $mine);
@@ -805,6 +829,7 @@ sub install_on {
 sub remove_from {
     my ($drive, $mine) = @_;
     my $folder = "$drive/spindle";
+    same_kindle($mine);
     $mine->{script} //= content("$folder/Uninstall Spindle.sh")
         // content(($mine->{package} // checked_package()) . '/spindle/Uninstall Spindle.sh');
     if (!$mine->{agreed}) {
@@ -812,6 +837,7 @@ sub remove_from {
             or leave('Nothing was changed.', 1);
         $mine->{agreed} = 1;
     }
+    same_kindle($mine);
     put("$drive/documents/Uninstall Spindle.sh", $mine->{script});
     erase("$folder/$_"), erase("$folder/$_.new") for 'setup.txt', 'sign-in.txt', 'sign-in-code.txt';
     eject($drive);
@@ -819,7 +845,7 @@ sub remove_from {
 
 # Does everything with a connected Kindle, and goes on where it was when the cable comes out.
 sub with_kindle {
-    my ($work) = @_;
+    my ($mine, $work) = @_;
     while (1) {
         my $drive = wait_for_kindle();
         return if eval { $work->($drive); 1 };
@@ -827,13 +853,14 @@ sub with_kindle {
         # The drive disappears a moment after the first error.
         sleep 1;
         leave("$reason\nRun the command again to go on.", 1) if present($drive);
+        $mine->{away} = 1;
         print "\nThe Kindle was disconnected. Connect it again and this goes on by itself.\n";
     }
 }
 
 sub work {
     my %mine = $task eq 'remove' ? (choice => 'remove') : (package => checked_package());
-    with_kindle(sub { ($mine{choice} // '') eq 'remove' ? remove_from($_[0], \%mine) : install_on($_[0], \%mine) });
+    with_kindle(\%mine, sub { ($mine{choice} // '') eq 'remove' ? remove_from($_[0], \%mine) : install_on($_[0], \%mine) });
     leave("The Kindle is ejected. Unplug it and tap Uninstall Spindle in its library. That removes the\n"
         . 'rest, including the sign-in, which no computer can reach.', 0) if $mine{choice} eq 'remove';
     my @left = ('Unplug the Kindle and tap Spindle in its library'

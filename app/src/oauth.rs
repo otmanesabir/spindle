@@ -6,7 +6,7 @@
 
 use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
-use crate::settings::{self, Folder};
+use crate::settings::{self, Account, Folder};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs::{self, File};
@@ -121,7 +121,8 @@ pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
         }
     };
     let (path, script) = (drive.join(SCRIPT_NAME), SCRIPT.replace("@LINK@", &sign_in.url()));
-    if fs::read(&path).is_ok_and(|there| there == script.as_bytes()) {
+    let same_size = fs::metadata(&path).is_ok_and(|there| there.len() == script.len() as u64);
+    if same_size && fs::read(&path).is_ok_and(|there| there == script.as_bytes()) {
         return Ok(());
     }
     let mut file = File::create(path)?;
@@ -131,15 +132,20 @@ pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
 
 /// Moves a sign-in the installer has made from the drive to the private folder. The file on the
 /// drive goes in any case, so code and verifier are never together there for longer than needed.
-pub fn adopt(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
+/// It may be for another Spotify app, which then takes the place of the old one.
+pub fn adopt(folder: &Folder, drive: &Path, account: &mut Account) -> io::Result<()> {
     let path = drive.join(PAIR_NAME);
     // Left if the cable came out while the installer was writing.
     remove(drive, &["sign-in.txt.new", "sign-in-code.txt.new"]);
     let Ok(file) = File::open(&path) else { return Ok(()) };
     let mut text = String::new();
-    let whole = file.take(2 * LONGEST_CODE).read_to_string(&mut text).is_ok();
-    let made = pair(&text).filter(|made| whole && made.client == client);
-    let saved = made.map_or(Ok(()), |made| {
+    let _ = file.take(2 * LONGEST_CODE).read_to_string(&mut text);
+    let saved = pair(&text).map_or(Ok(()), |made| {
+        if made.client != account.client {
+            let new = Account { client: made.client.clone(), refresh: None };
+            folder.save(&new)?;
+            *account = new;
+        }
         folder.save_sign_in(&made)?;
         remove(drive, &[SCRIPT_NAME, CODE_NAME]);
         Ok(())
@@ -158,7 +164,11 @@ fn pair(text: &str) -> Option<SignIn> {
     let fits = (43..=128).contains(&verifier.len())
         && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b));
     let code = value("code").filter(|code| fits && is_code(code))?;
-    Some(SignIn { client: value("client_id")?, verifier, state: String::new(), code: Some(code) })
+    let client = value("client_id").filter(|client| {
+        (8..=64).contains(&client.len())
+            && client.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    })?;
+    Some(SignIn { client, verifier, state: String::new(), code: Some(code) })
 }
 
 fn is_code(text: &str) -> bool {
@@ -289,7 +299,7 @@ mod tests {
         let (folder, drive) = (Folder::open(root.join("home")).unwrap(), root.join("drive"));
         fs::create_dir(&drive).unwrap();
         let verifier = "v".repeat(43);
-        let good = format!("client_id = client\r\ncode = AQ-b_9/x=\r\nverifier = {verifier}\r\n");
+        let good = format!("client_id = client-1\r\ncode = AQ-b_9/x=\r\nverifier = {verifier}\r\n");
         let adopt = |text: &str| {
             fs::write(drive.join(PAIR_NAME), text).unwrap();
             fs::write(drive.join(format!("._{PAIR_NAME}")), "x").unwrap();
@@ -298,13 +308,19 @@ mod tests {
                 fs::write(drive.join(SCRIPT_NAME), "old").unwrap();
                 fs::write(drive.join(CODE_NAME), "old").unwrap();
             }
-            adopt(&folder, &drive, "client").unwrap();
+            let old = Account { client: "client-1".into(), refresh: Some("old".into()) };
+            let mut account = old.clone();
+            folder.save(&old).unwrap();
+            adopt(&folder, &drive, &mut account).unwrap();
+            assert_eq!(folder.account(), Some(account.clone()));
+            assert_eq!(account == old, !text.contains("another-1"), "{text:?}");
             assert_eq!(fs::read_dir(&drive).unwrap().count(), 0, "{text:?} is still there");
             folder.sign_in()
         };
         for odd in [
             String::new(),
-            good.replace("= client", "= another"),
+            good.replace("= client-1", "= client"),
+            good.replace("= client-1", "= client&1"),
             good.replace("AQ-b_9/x=", ""),
             good.replace("AQ-b", "AQ b"),
             good.replace("AQ-b", &"a".repeat(LONGEST_CODE as usize)),
@@ -316,13 +332,18 @@ mod tests {
         }
         let made = adopt(&good).unwrap();
         assert_eq!((made.verifier.as_str(), made.code.as_deref()), (&*verifier, Some("AQ-b_9/x=")));
-        let (_, code) = answer(&folder, &drive, "client").unwrap();
+        let (_, code) = answer(&folder, &drive, "client-1").unwrap();
         assert_eq!(code, "AQ-b_9/x=");
         assert!(answer(&folder, &drive, "another").is_none());
 
-        offer(&folder, &drive, "client").unwrap();
+        offer(&folder, &drive, "client-1").unwrap();
         let new = folder.sign_in().unwrap();
         assert!(new.verifier != verifier && new.code.is_none(), "an old secret was used again");
+
+        // The owner has made another Spotify app.
+        adopt(&good.replace("= client-1", "= another-1")).unwrap();
+        assert!(answer(&folder, &drive, "another-1").is_some());
+        assert_eq!(folder.account(), Some(Account { client: "another-1".into(), refresh: None }));
         fs::remove_dir_all(root).unwrap();
     }
 

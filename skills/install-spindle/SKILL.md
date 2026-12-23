@@ -118,7 +118,7 @@ plainly what it is before they decide:
   system file, and puts everything back when they are unplugged or Spindle ends.
 - One Paperwhite played a two-second tone on Apple's USB-C EarPods this way, with a separate program.
   Whole songs, other headphones and this version of it have not been tried.
-- They start with a low volume. The buttons on the cord do nothing.
+- Each time Spindle starts, the volume begins at 30%. The buttons on the cord do nothing.
 - If Spindle says to restart the Kindle, they do so before they connect a charger or a computer.
 
 ## 4. Finish on the Kindle
