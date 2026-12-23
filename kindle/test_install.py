@@ -615,6 +615,33 @@ def the_kindles_own_link_is_used(computer):
         computer.plug_again()
 
 
+def the_app_behind_the_kindles_link_can_be_replaced(computer):
+    """The owner has deleted the Spotify app that Spindle knows. The cable comes out on the way,
+    and stays out until the code is too old."""
+    used_by_the_kindle(computer)
+    computer.changes = {"my $code_lasts = 8 * 60;": "my $code_lasts = -1;"}
+    asks = computer.kindle / "spindle" / SCRIPT
+    asks.write_text((HERE / SCRIPT).read_text().replace("@LINK@", kindles_link()))
+    computer.start().chooses("").sees(f"Client ID is {CLIENT}").sees("anyway")
+    computer.page(0)
+    computer.types("c\n").sees("deleted the app").pastes("Client ID:", CLIENT[::-1] + "\n")
+    query = computer.page(2)
+    assert query["client_id"] == CLIENT[::-1] and query["code_challenge"] != "c" * 43
+    away = computer.root / "away"
+    computer.kindle.rename(away)
+    computer.agrees(query)
+    computer.sees("disconnected")
+    away.rename(computer.kindle)
+    query = computer.page(3)
+    assert query["client_id"] == CLIENT[::-1], "the old app came back"
+    computer.agrees(query)
+    computer.ends()
+    files = computer.is_installed()
+    made = pair(files)
+    assert made["client_id"] == CLIENT[::-1] and challenge(made["verifier"]) == query["code_challenge"]
+    assert "spindle/sign-in-code.txt" not in files and "spindle/setup.txt" not in files
+
+
 STEP = """
 my $steps = 0;
 sub step {

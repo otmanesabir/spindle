@@ -94,6 +94,8 @@ BUGS = [
     ("kindle/install.pl", "    same_kindle($mine);\n    if (defined $mine->{verifier})", "    if (defined $mine->{verifier})", "another_kindle_is_never_written_to"),
     ("kindle/install.pl", "    same_kindle($mine);\n    erase(\"$drive/spindle/$_.new\")", "    erase(\"$drive/spindle/$_.new\")", "another_kindle_is_never_written_to"),
     ("kindle/install.pl", "    same_kindle($mine);\n    put(\"$drive/documents/Uninstall", "    put(\"$drive/documents/Uninstall", "another_kindle_is_never_written_to"),
+    ("kindle/install.pl", "$mine->{another_app} ? () : kindles_link", "kindles_link", "the_app_behind_the_kindles_link_can_be_replaced"),
+    ("kindle/install.pl", "                undef $asked;\n", "", "the_app_behind_the_kindles_link_can_be_replaced"),
     ("kindle/install.pl", "    return '' if -s _ > $longest_file;\n", "", "huge_files_on_the_drive_do_no_harm"),
     ("app/src/oauth.rs", " && started.code.is_none()", "", "unit"),
     ("kindle/install.pl", "    return if ($value{state} // '') ne $state;\n", "", "only_spotifys_answer_counts"),

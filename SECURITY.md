@@ -38,7 +38,8 @@ Please report problems privately through GitHub's **Report a vulnerability** but
   into Spindle. The switch is the file `usb-c.txt` in the `spindle` folder of the USB drive, so any
   program that can write to the drive can turn it on.
 - **The installer** stays with the Kindle it started with. If another one is connected in between, or
-  the serial number cannot be read again, it stops before it writes anything.
+  the serial number cannot be read again, it stops before it writes anything. If the computer could not
+  read a serial number from the start, it only notices that the cable came out.
 - **Spotify's player** is downloaded over HTTPS from Spotify. Spotify publishes no checksum, so
   Spindle cannot check it further. It is downloaded again only when you press Update or when the
   installed copy no longer runs.
@@ -52,8 +53,8 @@ Please report problems privately through GitHub's **Report a vulnerability** but
   anything from the drive.
 - The installer uses the link in that file. If a program has put its own link there, it can use the
   sign-in you agree to, which means seeing your library and controlling playback. The installer shows
-  the link's Client ID, but a link can be false even if that is right. If you are in doubt, remove
-  Spindle's access in your Spotify account.
+  the link's Client ID, but a link can be false even if that is right. If you are in doubt, type `c`
+  there and enter your Client ID: the installer then makes a link of its own.
 - Spindle runs as root, like other software on a jailbroken Kindle. So does Spotify's player.
 - Anyone who holds a jailbroken Kindle can read what is on it, including the sign-in.
 - A jailbroken Kindle misses some protections of an ordinary one.

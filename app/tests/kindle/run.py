@@ -1557,6 +1557,35 @@ def installed_from_a_computer(kindle):
     assert "refresh-1" not in text
 
 
+def another_spotify_app_from_the_computer(kindle):
+    """Spindle asks for a sign-in to an app that is gone. The installer brings one for a new app."""
+    asks_to_sign_in(kindle)
+    kindle.stop()
+    root = kindle.root / "computer"
+    root.mkdir()
+    computer = test_install.Computer(root)
+    computer.plug()
+    shutil.copytree(computer.package, computer.kindle, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("setup.txt"))
+    shutil.copytree(kindle.drive, computer.kindle / "spindle", dirs_exist_ok=True)
+    shutil.rmtree(kindle.drive)
+    try:
+        computer.start().chooses("").sees("Client ID is client-1").sees("anyway").types("c\n")
+        computer.pastes("Client ID:", "client-of-a-new-app\n")
+        query = computer.page(2)
+        computer.agrees(query)
+        computer.ends()
+    finally:
+        computer.close()
+    computer.ejected.joinpath("spindle").rename(kindle.drive)
+    kindle.challenge, kindle.client, kindle.code = query["code_challenge"], "client-of-a-new-app", "a/code"
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    account = json.loads((kindle.home / "account.json").read_text())
+    assert account == {"client": "client-of-a-new-app", "refresh": "refresh-1"}, account
+    assert not {PAIR, CODE, SCRIPT} & {p.name for p in kindle.drive.iterdir()}
+
+
 def a_cancelled_sign_in_can_be_done_later(kindle):
     """The file stays the same, so one that is still open on the computer works."""
     asks_to_sign_in(kindle)

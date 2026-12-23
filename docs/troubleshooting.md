@@ -16,6 +16,7 @@
 | **Waiting for Spotify** | Wi-Fi is off or still connecting. Spindle goes on by itself. |
 | The installer says **This may be another Kindle than before** | Connect the Kindle you started with and run the command again. |
 | Spotify says that the redirect address is wrong | Open your app on developer.spotify.com/dashboard and add `http://127.0.0.1:8898/callback`. |
+| Spotify says **Invalid client**, or you deleted the Spotify app | In the installer, type `c` and enter the Client ID of your app. |
 | **Another program on this Mac uses port 8898** | Close other sign-in windows, then try again. |
 | **Sign-in didn't finish** | The code only works for a few minutes. Sign in again, then eject the Kindle and tap Spindle right after. |
 | **The sign-in file couldn't be saved** | Free some space on the Kindle, eject it, then press Try again. |

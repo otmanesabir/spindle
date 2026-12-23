@@ -321,6 +321,7 @@ sub model {
 # Called after each question and before each change, because another Kindle may be connected by then.
 sub same_kindle {
     my ($mine) = @_;
+    die "The Kindle was disconnected.\n" if !present($connected);
     my $serial = serial();
     $mine->{serial} //= $serial;
     return if $serial eq $mine->{serial} && ($serial ne '' || !$mine->{away});
@@ -579,20 +580,21 @@ sub kindles_link {
     return ($link, $given{client_id});
 }
 
-# Signs in with the Kindle's own link if it has made one: then its secret never leaves it.
+# Signs in with the Kindle's own link if it has made one: then its secret never leaves it. That link
+# is for the Spotify app Spindle knows, so the owner can enter another one instead.
 sub sign_in {
     my ($seen, $mine) = @_;
     my $folder = "$seen->{drive}/spindle";
-    my ($asked, $client) = kindles_link($seen->{drive});
+    my ($asked, $client) = $mine->{another_app} ? () : kindles_link($seen->{drive});
     if (!$mine->{code} || time - $mine->{code_at} > $code_lasts) {
         delete $mine->{code};
         return if $mine->{later} || !(defined $asked || $mine->{client});
         $client //= $mine->{client};
         print "\nNow sign in to Spotify in your browser and press Agree, so your library shows up on the\n",
             "Kindle. Your password goes to Spotify only. The app's Client ID is $client.\n",
-            defined $asked ? "That comes from the Kindle's drive. If it is not your own app, type s and Return.\n" : '', "\n",
+            defined $asked ? "It comes from the Kindle's drive. Go on only if it is your own app's.\n" : '', "\n",
             "  Page closed?                      Press Return here to open it again.\n",
-            defined $asked ? '' : "  \"Invalid client\"?                 Type c and Return to enter the Client ID again.\n",
+            "  \"Invalid client\", or not yours?   Type c and Return to enter the Client ID again.\n",
             "  Redirect address is wrong?        Add $redirect to your app at\n",
             "                                    developer.spotify.com/dashboard\n",
             "  Sign in later, or not at all?     Type s and Return. Music you choose on your phone plays anyway.\n";
@@ -610,7 +612,9 @@ sub sign_in {
             } elsif ($typed =~ /^s/i) {
                 $mine->{later} = 1;
                 return;
-            } elsif ($typed =~ /^c/i && !defined $asked) {
+            } elsif ($typed =~ /^c/i) {
+                undef $asked;
+                $mine->{another_app} = 1;
                 delete $mine->{client};
                 ask_client($mine);
                 write_setup($folder, $mine) if defined $mine->{key};
@@ -650,7 +654,8 @@ sub ask_key {
 sub ask_client {
     my ($mine) = @_;
     print "\nSpindle needs the Client ID of the Spotify app you made for it, not of another one. In the page\n",
-        "that opens, choose your app. The Client ID is under Basic Information.\n" if $mine->{choice} eq 'sign in';
+        "that opens, choose your app. The Client ID is under Basic Information. If you have deleted the app,\n",
+        "create a new one there with the Redirect URI $redirect.\n" if $mine->{choice} ne 'install';
     print "\nSpindle also needs a Spotify app of your own. In the page that opens, fill in:\n\n",
         "  App name        Spindle\n",
         "  Description     A music player for my Kindle\n",
