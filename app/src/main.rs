@@ -21,11 +21,13 @@ mod run;
 mod settings;
 mod spotify;
 mod ui;
+mod update;
 mod ws;
 mod x11;
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 fn place(name: &str, usual: &str) -> PathBuf {
     std::env::var_os(name).map_or_else(|| usual.into(), PathBuf::from)
@@ -60,7 +62,7 @@ fn restore(folder: &settings::Folder) -> std::io::Result<()> {
 /// Runs the player and tidies up after it, however it ends.
 fn guard(folder: &settings::Folder) -> std::io::Result<()> {
     let _lock = control::lock(&folder.path("lock"))?;
-    let status = std::process::Command::new(std::env::current_exe()?).arg("run").status()?;
+    let status = Command::new(std::env::current_exe()?).arg("run").status()?;
     if !status.success() {
         report::start(folder.path("log.txt"))?;
         report::note(&format!("the player ended early: {status}"));
@@ -77,7 +79,13 @@ fn main() -> ExitCode {
     let result = places().and_then(|places| {
         let control = places.folder.path("control.socket");
         match task.as_deref() {
-            None | Some("open") => control::open(&control),
+            None | Some("open") => match control::open(&control, &places.folder.path("lock"))? {
+                control::End::Closed => Ok(()),
+                control::End::Updated => {
+                    let error = Command::new("sh").arg(places.update().book()).exec();
+                    Err(error)
+                }
+            },
             Some("stop") => control::stop(&control),
             Some("guard") => guard(&places.folder),
             Some("run") => {

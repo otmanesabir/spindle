@@ -15,8 +15,16 @@ use std::time::Duration;
 
 const SHOW: u8 = b'o';
 const STOP: u8 = b'x';
+/// Tells the askers that a new version waits to be installed.
+const UPDATED: u8 = b'u';
 /// Ending includes putting settings back, with a limit of its own for each.
 const STOP_LIMIT: Duration = Duration::from_secs(60);
+
+/// Why the window went away.
+pub enum End {
+    Closed,
+    Updated,
+}
 
 pub enum Request {
     /// Show the window. The asker waits until the connection closes.
@@ -58,14 +66,26 @@ pub fn waits(mut asker: &UnixStream) -> bool {
 }
 
 /// Sends a request and waits until it has been dealt with.
-fn ask(mut player: UnixStream, request: u8) -> io::Result<()> {
+fn ask(mut player: UnixStream, request: u8) -> io::Result<End> {
     player.write_all(&[request])?;
-    match player.read(&mut [0]) {
+    let mut answer = [0];
+    match player.read(&mut answer) {
+        Ok(1) if answer[0] == UPDATED => {
+            let _ = player.read(&mut answer);
+            Ok(End::Updated)
+        }
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
             io::ErrorKind::TimedOut,
             "Spindle did not end. Restart the Kindle and try again.",
         )),
-        _ => Ok(()),
+        _ => Ok(End::Closed),
+    }
+}
+
+/// They go on once Spindle has ended.
+pub fn tell_updated(askers: &mut [UnixStream]) {
+    for asker in askers {
+        let _ = asker.write_all(&[UPDATED]);
     }
 }
 
@@ -73,23 +93,26 @@ pub fn stop(path: &Path) -> io::Result<()> {
     match UnixStream::connect(path) {
         Ok(player) => {
             player.set_read_timeout(Some(STOP_LIMIT))?;
-            ask(player, STOP)
+            ask(player, STOP).map(|_| ())
         }
         Err(_) => Ok(()),
     }
 }
 
-/// Shows the running player, or starts one that outlives this process.
-pub fn open(path: &Path) -> io::Result<()> {
-    if let Ok(player) = UnixStream::connect(path) {
-        return ask(player, SHOW);
-    }
-    detached("guard")?.spawn()?;
-    for _ in 0..100 {
+/// Shows the running player, or starts one that outlives this process. One that has just ended is
+/// tidied up after first, which `held` shows.
+pub fn open(path: &Path, held: &Path) -> io::Result<End> {
+    let tidying = || lock(held).is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse);
+    let mut started = false;
+    for _ in 0..200 {
         if let Ok(player) = UnixStream::connect(path) {
             return ask(player, SHOW);
         }
-        thread::sleep(Duration::from_millis(100));
+        if !started && !tidying() {
+            detached("guard")?.spawn()?;
+            started = true;
+        }
+        thread::sleep(Duration::from_millis(50));
     }
     Err(io::Error::other("Spindle did not start"))
 }

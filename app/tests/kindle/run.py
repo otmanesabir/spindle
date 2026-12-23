@@ -6,6 +6,7 @@ usage: run.py <spindle program> [scenario...]
 
 import base64
 import concurrent.futures
+import fcntl
 import hashlib
 import http.server
 import json
@@ -26,6 +27,7 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -92,6 +94,8 @@ class Spotify(http.server.BaseHTTPRequestHandler):
             })
         if host == "i.scdn.co":
             return self.reply(200, (HERE.parent / "baseline.jpg").read_bytes())
+        if host in ("github.com", "assets.githubusercontent.com"):
+            return self.release(host, path.path)
         if host == "soloist-builds.spotifycdn.com":
             return self.reply(200, kindle.archive)
         if host != "api.spotify.com" or self.headers["Authorization"] != "Bearer access-1":
@@ -117,6 +121,24 @@ class Spotify(http.server.BaseHTTPRequestHandler):
             return self.reply(204)
         self.reply(404)
 
+    def release(self, host, path):
+        """GitHub passes a download on twice: to the newest version, and to its storage."""
+        kindle, name = self.server.kindle, path.split("/")[-1]
+        latest = "/otmanesabir/spindle/releases/latest/download/"
+        here = f"/otmanesabir/spindle/releases/download/v{kindle.version}/"
+        file = {"update.txt": kindle.offer, "spindle-kindle.zip": kindle.archive}.get(name)
+        if not file:
+            return self.reply(404)
+        if host == "assets.githubusercontent.com":
+            kindle.while_sending()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(file)))
+            self.end_headers()
+            return self.wfile.write(file[:len(file) // 2] if kindle.cut and ".zip" in name else file)
+        assert path in (latest + "update.txt", here + name), path
+        onward = f"https://github.com{here}{name}" if path.startswith(latest) else kindle.storage + name
+        self.reply(302, headers=[("Location", onward)])
+
     do_GET = do_POST = do_PUT = handle_any
 
 
@@ -125,7 +147,8 @@ class Kindle:
         read, write = os.pipe()
         screen = f"{SIZE[0]}x{SIZE[1]}x8"
         self.screen = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(write), "-screen", "0", screen, "-cc", "0",
+            # Like the Kindle's, it does not start afresh when a program ends.
+            ["Xvfb", "-noreset", "-displayfd", str(write), "-screen", "0", screen, "-cc", "0",
              "-nolisten", "tcp"], pass_fds=[write], stderr=subprocess.DEVNULL,
         )
         os.close(write)
@@ -152,6 +175,8 @@ class Kindle:
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process, self.memory = b"", None, None, 0
         self.port, self.songs = None, 9
+        self.version, self.offer, self.cut, self.while_sending = "9.0.0", b"", False, lambda: None
+        self.storage = "https://assets.githubusercontent.com/"
         self.code, self.client, self.library_delay = "good-code", "client-1", 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -396,6 +421,181 @@ def steady(read, seconds=1.0):
     before = read()
     time.sleep(seconds)
     return read() == before
+
+
+def package(folder, version):
+    """What a release contains, with a program that says which version it is and then does the usual."""
+    files = {
+        "documents/Spindle.sh": (HERE.parents[2] / "kindle/Spindle.sh").read_text() + f"# {version}\n",
+        "spindle/Uninstall Spindle.sh": "", "spindle/setup.txt": "soloist_key =\nclient_id =\n",
+        "spindle/package/player/libversion.so": version,
+        "spindle/package/spindle": f"""#!/bin/sh
+[ "$1" = version ] && {{ echo {version}; exit; }}
+echo {version} "$1" >> "$FAKE_KINDLE/opened"
+exec "{PROGRAM}" "$@"
+""",
+    }
+    names = sorted(n.removeprefix("spindle/package/") for n in files if "/package/" in n)
+    files["spindle/package/SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(files['spindle/package/' + n].encode()).hexdigest()}  {n}\n" for n in names)
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text)
+
+
+def installed(kindle, playing_there=True):
+    """Spindle as its installer leaves it, opened with a tap, with a newer version on GitHub."""
+    us = kindle.root / "us"
+    package(us, "0.0.1")
+    kindle.drive, kindle.book = us / "spindle", us / "documents/Spindle.sh"
+    kindle.environment |= {"SPINDLE_DRIVE": str(kindle.drive), "SPINDLE_USB": str(us)}
+    with tempfile.TemporaryDirectory() as new:
+        package(pathlib.Path(new), kindle.version)
+        archive = kindle.root / "release.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            for path in sorted(p for p in pathlib.Path(new).rglob("*") if p.is_file()):
+                bundle.write(path, path.relative_to(new))
+    kindle.archive = archive.read_bytes()
+    kindle.offer = f"{kindle.version} {hashlib.sha256(kindle.archive).hexdigest()}\n".encode()
+    kindle.tapped = tap_book(kindle)
+    if playing_there:
+        kindle.start = lambda: None
+        playing(kindle)
+        kindle.tap(LIBRARY)
+        wait(lambda: steady(kindle.picture, 0.5), "the library")
+
+
+def tap_book(kindle):
+    environment = {k: v for k, v in kindle.environment.items() if k != "SPINDLE_PROGRAM"}
+    return subprocess.Popen(["dash", "-l", kindle.book], env=environment, start_new_session=True)
+
+
+def on_the_drive(kindle):
+    return {str(p.relative_to(kindle.drive.parent)): p.read_bytes()
+            for p in kindle.drive.parent.rglob("*") if p.is_file() and "/cache/" not in str(p)}
+
+
+UPDATE = (1060, 246)
+
+
+def ends(kindle):
+    subprocess.run([PROGRAM, "stop"], env=kindle.environment, check=True)
+    kindle.tapped.wait(15)
+
+
+def updates_over_wifi(kindle):
+    installed(kindle)
+    kindle.tap(UPDATE)
+    wait(lambda: any("update.txt" in r[2] for r in kindle.requests), "a look for an update")
+    time.sleep(0.6)
+    kindle.screenshot("live-update")
+    before = kindle.sound()
+    wait(lambda: kindle.sound() > before + 100_000, "music before the update")
+    kindle.press_button()
+    wait(lambda: "9.0.0 open" in kindle.lines("opened"), "the new version", 40)
+    wait(lambda: len(kindle.lines("starts")) == 2, "its player")
+    wait(lambda: set(kindle.picture()) != {0}, "its window")
+    assert kindle.tapped.poll() is None, "the Kindle would think that Spindle has ended"
+    assert kindle.book.read_text().endswith("# 9.0.0\n")
+    assert (kindle.home / "player/libversion.so").read_text() == "9.0.0"
+    assert not (kindle.drive / "update").exists() and not list(kindle.home.glob("*.zip"))
+    assert kindle.lines("opened").count("9.0.0 open") == 1
+    hosts = [r[1] for r in kindle.requests if "zip" in r[2]]
+    assert hosts == ["github.com", "assets.githubusercontent.com"], hosts
+    ends(kindle)
+
+
+def an_update_that_goes_wrong_changes_nothing(kindle):
+    installed(kindle)
+    files, good = on_the_drive(kindle), (kindle.offer, kindle.storage)
+
+    def tries(what, button=True):
+        asked = len(kindle.requests)
+        kindle.tap(UPDATE)
+        wait(lambda: any("update.txt" in r[2] for r in kindle.requests[asked:]), "a look")
+        time.sleep(0.5)
+        if button:
+            kindle.press_button()
+            wait(lambda: any("zip" in r[2] for r in kindle.requests[asked:]), "a download")
+        time.sleep(0.8)
+        kindle.screenshot(f"live-update-{what}")
+        if not button:
+            kindle.tap((250, 735))  # where the button of an offer is
+            time.sleep(0.5)
+            assert not any("zip" in r[2] for r in kindle.requests[asked:]), f"{what}: it was offered"
+        assert on_the_drive(kindle) == files, f"{what}: the drive was changed"
+        assert not list(kindle.home.glob("*.zip")), f"{what}: the download was left"
+        before = kindle.sound()
+        wait(lambda: kindle.sound() > before, f"{what}: music")
+        kindle.tap((100, 84))
+        wait(lambda: steady(kindle.picture, 0.3), "the library")
+
+    kindle.offer = b"9.0.0 " + b"0" * 64
+    tries("damaged")
+    kindle.offer, kindle.cut = good[0], True
+    tries("cut-off")
+    kindle.cut = False
+    for storage in ("https://evil.example/", "http://assets.githubusercontent.com/"):
+        kindle.storage = storage
+        tries("elsewhere", button=False)
+        assert not any(r[1] == "evil.example" for r in kindle.requests)
+    kindle.storage = good[1]
+    for name, offer in (("older", b"0.0.9 " + b"0" * 64), ("nonsense", b"<html>"), ("missing", b"")):
+        kindle.offer = offer
+        tries(name, button=False)
+    kindle.offer = good[0]
+    # It fits, but the new version does not start. The one that worked opens again.
+    broken = kindle.root / "broken"
+    package(broken, "9.0.0")
+    program = broken / "spindle/package/spindle"
+    was = hashlib.sha256(program.read_bytes()).hexdigest()
+    program.write_text("#!/bin/sh\nexit 1\n")
+    sums = broken / "spindle/package/SHA256SUMS"
+    sums.write_text(sums.read_text().replace(was, hashlib.sha256(program.read_bytes()).hexdigest()))
+    with zipfile.ZipFile(kindle.root / "broken.zip", "w") as bundle:
+        for path in filter(pathlib.Path.is_file, broken.rglob("*")):
+            bundle.write(path, path.relative_to(broken))
+    kindle.archive = (kindle.root / "broken.zip").read_bytes()
+    kindle.offer = f"9.0.0 {hashlib.sha256(kindle.archive).hexdigest()}".encode()
+    kindle.tap(UPDATE)
+    time.sleep(0.8)
+    kindle.press_button()
+    wait(lambda: kindle.lines("opened").count("0.0.1 open") == 2, "the old version again", 40)
+    wait(lambda: len(kindle.lines("starts")) == 2, "its player")
+    ends(kindle)
+
+
+def opens_while_the_last_one_is_tidied_up_after(kindle):
+    kindle.home.mkdir(exist_ok=True)
+    with open(kindle.home / "lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        opening = subprocess.Popen([PROGRAM, "open"], env=kindle.environment)
+        time.sleep(1.5)
+        assert opening.poll() is None and not kindle.lines("starts")
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    subprocess.run([PROGRAM, "stop"], env=kindle.environment, check=True)
+    assert opening.wait(10) == 0
+
+
+def a_computer_comes_during_an_update(kindle):
+    installed(kindle)
+    files = on_the_drive(kindle)
+    kindle.tap(UPDATE)
+    time.sleep(0.8)
+
+    def connect():
+        kindle.while_sending = lambda: None
+        kindle.connect()
+
+    kindle.while_sending = connect
+    kindle.press_button()
+    wait(lambda: any(r[1].startswith("assets") and "zip" in r[2] for r in kindle.requests), "a download")
+    wait(lambda: not list(kindle.home.glob("*.zip")) and steady(kindle.picture, 1), "the end of it")
+    assert on_the_drive(kindle) == files, "the drive was used while a computer had it"
+    assert kindle.lines("opened").count("0.0.1 open") == 1
+    kindle.eject()
+    wait(lambda: len(kindle.lines("starts")) == 2, "the player again")
+    ends(kindle)
 
 
 def silent(kindle):
@@ -1043,6 +1243,8 @@ def work(pid):
 
 def spends(kindle, doing, cpu, wakes, calls=0, seconds=5):
     """Fails if Spindle works harder than the given amounts a second, or starts more programs."""
+    # What led to this may still be starting a program.
+    wait(lambda: steady(lambda: kindle.lines("calls"), 0.5), "quiet")
     before, asked = work(kindle.process.pid), len(kindle.lines("calls"))
     time.sleep(seconds)
     after, asked = work(kindle.process.pid), len(kindle.lines("calls")) - asked
@@ -1954,7 +2156,7 @@ SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
     and value.__code__.co_varnames[:1] == ("kindle",) and name not in (
-        "with_port", "on_the_port", "loads_a_song", "looks", "rests", "programs", "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in",
+        "with_port", "on_the_port", "loads_a_song", "looks", "rests", "programs", "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in", "installed", "tap_book", "on_the_drive", "ends",
         "offered_player", "without_player", "installed_with_a_sign_in",
     )
 ]

@@ -36,6 +36,8 @@ def main():
     folder.mkdir(parents=True)
     shutil.copyfile(package, folder / package.name)
     (folder / "install.pl").write_text(installer)
+    # What Spindle on a Kindle reads to see whether there is a newer version.
+    (folder / "update.txt").write_text(f"{version} {checksum}\n")
     sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in sorted(folder.iterdir())]
     (folder / "SHA256SUMS").write_text("".join(sums))
     print(f"v{version} in {folder}:\n{''.join(sums)}", end="")

@@ -17,6 +17,16 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = "bridge/src/lib.rs"
 # file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
+    ("app/src/update.rs", "match checksum(&archive)? == offer.checksum {", "match true {", "an_update_that_goes_wrong_changes_nothing"),
+    ("app/src/update.rs", "newer.then_some(offer)", "Some(offer)", "an_update_that_goes_wrong_changes_nothing"),
+    ("app/src/update.rs", "host == \"github.com\" ||", "true ||", "unit"),
+    ("app/src/update.rs", "!self.package().exists()", "false", "unit"),
+    ("app/src/http.rs", "hops > MOST_HOPS || !trusted(split(&next)?.0)", "hops > MOST_HOPS", "an_update_that_goes_wrong_changes_nothing"),
+    ("app/src/run.rs", "let free = || !shared.computer.load(SeqCst);", "let free = || true;", "a_computer_comes_during_an_update"),
+    ("app/src/run.rs", "control::tell_updated(&mut self.askers);", "", "updates_over_wifi"),
+    ("app/src/control.rs", "if !started && !tidying() {", "if !started {", "opens_while_the_last_one_is_tidied_up_after"),
+    ("app/src/app.rs", "Ok(()) if self.visible =>", "Ok(()) =>", "unit"),
+    ("app/src/app.rs", "if self.model.view == View::Update(Update::Looking) {", "if true {", "unit"),
     ("app/src/ui.rs", "number.min(pages.saturating_sub(1))", "number", "unit"),
     ("app/src/app.rs", "        self.model.places.remember(&view);\n", "", "the_library_opens_where_it_was_left"),
     ("app/src/app.rs", "if !same && !kept {", "if !same {", "the_library_opens_where_it_was_left"),

@@ -42,7 +42,7 @@ pub fn fetch(paths: &Paths) -> io::Result<()> {
 
 fn replace(paths: &Paths, url: &str, folder: &Path) -> io::Result<()> {
     let archive = folder.join("soloist.tar.gz");
-    http::download(url, &archive, MAX_ARCHIVE).map_err(|error| {
+    http::download(url, &archive, MAX_ARCHIVE, |_| false).map_err(|error| {
         note(&format!("download: {:?}", error.kind()));
         match error.kind() {
             io::ErrorKind::StorageFull => error,

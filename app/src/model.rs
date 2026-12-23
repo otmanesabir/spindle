@@ -1,6 +1,7 @@
 //! What Spindle knows right now. The screen is always drawn from this alone.
 
 use crate::jpeg::Image;
+use crate::update::Offer;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -106,12 +107,23 @@ pub struct Notice {
     pub button: Option<(String, Box<Action>)>,
 }
 
+/// A new version of Spindle, which is only looked for when the owner asks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Looking,
+    Newest,
+    Offered(Offer),
+    Installing(Offer),
+    Failed(String),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
     Playing,
     Library { shelf: Shelf, page: usize },
     Tracks { collection: Collection, page: usize },
     Notice(Notice),
+    Update(Update),
 }
 
 /// Where the owner was in the library, for as long as Spindle is open.
@@ -139,7 +151,7 @@ impl Places {
                     _ => self.collections.insert(collection.uri.clone(), *page),
                 };
             }
-            View::Playing | View::Notice(_) => {}
+            View::Playing | View::Notice(_) | View::Update(_) => {}
         }
     }
 
@@ -176,6 +188,8 @@ pub enum Action {
     Retry,
     SignIn,
     SaveReport,
+    LookForUpdate,
+    InstallUpdate(Offer),
     Quit,
 }
 

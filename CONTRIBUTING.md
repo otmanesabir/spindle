@@ -33,5 +33,5 @@ twelve minutes, `make planted` plants bugs and expects the tests to notice, and 
 ## Release
 
 Set the version in `Cargo.toml`, describe the changes in `CHANGELOG.md`, and run `make release`.
-`target/release-files` then holds the three files of the release `v<version>`: the package, the installer that
-knows its checksum, and `SHA256SUMS`.
+`target/release-files` then holds the four files of the release `v<version>`: the package, the installer that
+knows its checksum, `update.txt`, in which Spindle looks for a newer version, and `SHA256SUMS`.

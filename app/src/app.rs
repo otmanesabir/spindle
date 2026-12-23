@@ -7,6 +7,7 @@ use crate::kindle::{self, Output};
 use crate::model::*;
 use crate::oauth::Failure;
 use crate::port::Trouble;
+use crate::update::Offer;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,10 @@ pub enum Event {
     /// The headphones in the USB-C port cannot be used.
     Headphones(Trouble),
     Button(Button),
+    /// The newest version, if there is a newer one.
+    Update(Result<Option<Offer>, String>),
+    /// Whether the new version is ready to be installed.
+    Updated(Result<(), String>),
     Battery {
         level: u8,
         charging: bool,
@@ -113,6 +118,10 @@ pub enum Effect {
     /// Puts the file on the drive with which the owner signs in on a computer.
     SignIn,
     SaveReport,
+    LookForUpdate,
+    InstallUpdate(Offer),
+    /// Ends Spindle, so that the new version is installed and opened.
+    Reopen,
     Quit,
 }
 
@@ -332,7 +341,7 @@ impl App {
                     effects.push(Effect::LoadTracks(collection.clone()));
                 }
             }
-            View::Playing | View::Notice(_) => {}
+            View::Playing | View::Notice(_) | View::Update(_) => {}
         }
         self.model.places.remember(&view);
         self.model.view = view;
@@ -411,6 +420,14 @@ impl App {
                 vec![Effect::SignIn]
             }
             Action::SaveReport => vec![Effect::SaveReport],
+            Action::LookForUpdate => {
+                self.model.view = View::Update(Update::Looking);
+                vec![Effect::LookForUpdate]
+            }
+            Action::InstallUpdate(offer) => {
+                self.model.view = View::Update(Update::Installing(offer.clone()));
+                vec![Effect::InstallUpdate(offer)]
+            }
             // Music goes on while the owner reads. Closing Spindle when it is quiet ends it.
             Action::Quit if sounding => {
                 self.hidden = true;
@@ -488,6 +505,28 @@ impl App {
             }
             Event::Kindle(kindle::Event::Output(output)) => self.output(output, now),
             Event::Button(button) => self.button(button, now),
+            Event::Update(found) => {
+                if self.model.view == View::Update(Update::Looking) {
+                    self.model.view = View::Update(match found {
+                        Ok(Some(offer)) => Update::Offered(offer),
+                        Ok(None) => Update::Newest,
+                        Err(reason) => Update::Failed(reason),
+                    });
+                }
+                Vec::new()
+            }
+            // Otherwise it is installed the next time the owner taps Spindle.
+            Event::Updated(result) => {
+                if !matches!(self.model.view, View::Update(Update::Installing(_))) {
+                    return Vec::new();
+                }
+                match result {
+                    Ok(()) if self.visible => return vec![Effect::Reopen],
+                    Ok(()) => self.model.view = View::Playing,
+                    Err(reason) => self.model.view = View::Update(Update::Failed(reason)),
+                }
+                Vec::new()
+            }
             Event::Kindle(kindle::Event::Computer(true)) => {
                 let mut effects = self.enter(Setup::Computer, now);
                 effects.push(self.release());
@@ -1292,6 +1331,35 @@ mod tests {
         assert!(places.tracks(&collection("b")) == tracks("b", 0));
         let (places, _) = show(tracks("a", 0));
         assert!(places.tracks(&collection("a")) == tracks("a", 0), "the first page was not kept");
+    }
+
+    #[test]
+    fn an_update_waits_for_the_owner() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        let offer = Offer::example("9.0.0");
+        let update = |update| View::Update(update);
+        assert_eq!(app.act(Action::LookForUpdate, now), [Effect::LookForUpdate]);
+        assert_eq!(app.handle(Event::Update(Ok(Some(offer.clone()))), now), []);
+        assert!(app.model.view == update(Update::Offered(offer.clone())) && app.sounding());
+        let install = || Action::InstallUpdate(offer.clone());
+        assert_eq!(app.act(install(), now), [Effect::InstallUpdate(offer.clone())]);
+        app.handle(Event::Update(Ok(None)), now);
+        assert!(app.model.view == update(Update::Installing(offer.clone())), "a late answer");
+        assert_eq!(app.handle(Event::Updated(Ok(())), now), [Effect::Reopen]);
+
+        app.act(install(), now);
+        app.handle(Event::Updated(Err("No.".into())), now);
+        assert!(app.model.view == update(Update::Failed("No.".into())));
+
+        app.act(install(), now);
+        app.act(Action::Show(View::Playing), now);
+        assert_eq!(app.handle(Event::Updated(Ok(())), now), [], "the owner had gone on");
+        app.act(install(), now);
+        app.seen(false, now);
+        assert_eq!(app.handle(Event::Updated(Ok(())), now), [], "music stopped behind a book");
+        app.handle(Event::Update(Ok(None)), now);
+        assert!(app.model.view == View::Playing);
     }
 
     #[test]

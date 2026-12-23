@@ -14,6 +14,7 @@ use crate::report::note;
 use crate::settings::{self, Account, Folder};
 use crate::spotify::Spotify;
 use crate::ui::{self, Screen};
+use crate::update;
 use crate::x11::{self, Window};
 use crate::{control, install, jpeg, report};
 use std::ffi::c_void;
@@ -73,6 +74,12 @@ pub struct Places {
     pub drive: PathBuf,
 }
 
+impl Places {
+    pub fn update(&self) -> update::Update {
+        update::Update { home: self.folder.path(""), drive: self.drive.clone() }
+    }
+}
+
 /// What the threads share.
 struct Shared {
     places: Places,
@@ -83,6 +90,8 @@ struct Shared {
     player: AtomicU32,
     /// Whether the pairing ports are wanted. One that could not be closed is tried again.
     pairing: AtomicBool,
+    /// A computer has the drive.
+    computer: AtomicBool,
     events: Sender<Message>,
     port: Sender<Ask>,
 }
@@ -139,6 +148,7 @@ pub fn run(places: Places) -> io::Result<()> {
         spotify: Mutex::default(),
         changes: Mutex::new(changes),
         pairing: AtomicBool::new(false),
+        computer: AtomicBool::new(false),
         player: AtomicU32::new(0),
         events: events.clone(),
         port,
@@ -300,6 +310,9 @@ impl Runner {
             }
             Message::App(event) => self.app.handle(event, now),
             Message::Kindle(event) => {
+                if let kindle::Event::Computer(connected) = event {
+                    self.shared.computer.store(connected, SeqCst);
+                }
                 if let Some(ask) = about_port(event) {
                     self.shared.ask_port(ask);
                 }
@@ -499,6 +512,24 @@ impl Runner {
                     }
                     shared.send(Event::SignInReady(ready));
                 }),
+                Effect::LookForUpdate => {
+                    thread::spawn(move || {
+                        let found = shared.places.update().look();
+                        shared.send(Event::Update(found.map_err(|error| no_update(&error))));
+                    });
+                }
+                Effect::InstallUpdate(offer) => {
+                    thread::spawn(move || {
+                        let free = || !shared.computer.load(SeqCst);
+                        let done = shared.places.update().fetch(&offer, free);
+                        shared.send(Event::Updated(done.map_err(|error| no_update(&error))));
+                    });
+                }
+                Effect::Reopen => {
+                    note("ends for an update");
+                    control::tell_updated(&mut self.askers);
+                    return false;
+                }
                 Effect::SaveReport => self.device.run(move || {
                     let places = &shared.places;
                     let saved = report::save(&places.drive, &places.paths).is_ok();
@@ -706,6 +737,16 @@ fn once_reachable(
     });
 }
 
+fn no_update(error: &io::Error) -> String {
+    note(&format!("update: {:?}, {error}", error.kind()));
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::PermissionDenied => explain(error),
+        io::ErrorKind::Other if error.get_ref().is_some() => error.to_string(),
+        _ if !http::reachable() => "Check that your Kindle is connected to Wi-Fi.".into(),
+        _ => "GitHub didn’t send the update. Try again later.".into(),
+    }
+}
+
 /// Our own errors are written for the owner. The system's are not.
 fn explain(error: &io::Error) -> String {
     match error.kind() {
@@ -720,6 +761,7 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
     let file = drive.join("setup.txt");
     let setup = settings::read_setup(&file);
     install::tidy(paths);
+    shared.places.update().tidy();
     // Left if the cable came out while the installer was writing.
     let _ = settings::erase(&drive.join("setup.txt.new"));
     let mut account = folder.account().unwrap_or_default();

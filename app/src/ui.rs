@@ -36,6 +36,29 @@ pub fn artwork_side(width: i32, height: i32) -> usize {
     wide.min(tall).max(1) as usize
 }
 
+fn about(update: &Update) -> Notice {
+    let own = env!("CARGO_PKG_VERSION");
+    let again = Some(("Try again".into(), Box::new(Action::LookForUpdate)));
+    let (title, body, button) = match update {
+        Update::Looking => ("Looking for an update".into(), String::new(), None),
+        Update::Newest => {
+            ("Spindle is up to date".into(), format!("This is version {own}, the newest."), None)
+        }
+        Update::Offered(offer) => (
+            format!("Version {} is available", offer.version),
+            format!("You have {own}. Music stops while Spindle updates."),
+            Some(("Update".into(), Box::new(Action::InstallUpdate(offer.clone())))),
+        ),
+        Update::Installing(offer) => (
+            format!("Updating to {}", offer.version),
+            "Spindle opens again by itself. If it doesn’t, tap it in your library.".into(),
+            None,
+        ),
+        Update::Failed(reason) => ("Spindle wasn’t updated".into(), reason.clone(), again),
+    };
+    Notice { title, body, button }
+}
+
 pub fn draw(model: &Model, fonts: &mut Fonts, width: i32, height: i32, now: Instant) -> Screen {
     let mut page = Page {
         canvas: Canvas::new(width, height),
@@ -54,6 +77,12 @@ pub fn draw(model: &Model, fonts: &mut Fonts, width: i32, height: i32, now: Inst
             if model.signed_out {
                 page.now_playing(model);
             }
+        }
+        View::Update(update) => {
+            page.notice(&about(update));
+            page.chevron(MARGIN + 14, 84, -1, BLACK);
+            page.text(Face::Bold, 38, MARGIN + 48, 97, 400, BLACK, "Library");
+            page.tap(rect(0, 0, 420, 150), Action::Show(model.places.last_shelf()));
         }
     }
     Screen { canvas: page.canvas, targets: page.targets }
@@ -325,6 +354,8 @@ impl Page<'_> {
         self.close_button();
         self.status(model);
         self.heading("Library");
+        self.text_right(Face::Text, 38, self.width - MARGIN, 262, GREY, "Update");
+        self.tap(rect(self.width - 260, 160, 260, 136), Action::LookForUpdate);
 
         let mut x = MARGIN;
         for each in Shelf::ALL {
@@ -531,6 +562,7 @@ mod tests {
     use super::*;
     use crate::draw::artwork;
     use crate::jpeg::Image;
+    use crate::update::Offer;
     use std::rc::Rc;
 
     const SIZE: (i32, i32) = (1236, 1648);
@@ -679,6 +711,19 @@ mod tests {
         offline.online = false;
         offline.shelf = Load::Failed("Spindle can’t reach Spotify.".into());
         show("offline", &offline);
+
+        let offer = Offer::example("0.2.0");
+        for (name, update) in [
+            ("update-looking", Update::Looking),
+            ("update-newest", Update::Newest),
+            ("update-offered", Update::Offered(offer.clone())),
+            ("update-installing", Update::Installing(offer)),
+            ("update-failed", Update::Failed("The download was damaged.".into())),
+        ] {
+            let screen = show(name, &model(View::Update(update)));
+            let back = screen.hit(100, 80).map(|target| target.action.clone());
+            assert!(matches!(back, Some(Action::Show(View::Library { .. }))), "{name}");
+        }
 
         show(
             "notice",

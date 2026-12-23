@@ -35,7 +35,9 @@ perl -e "$(curl -fsSL https://github.com/otmanesabir/spindle/releases/latest/dow
 It opens the Spotify pages you need and copies Spindle to the Kindle. Then tap **Spindle** in the
 Kindle's library, and choose it once as the device in the Spotify app on your phone.
 
-Run the same command again to update, repair, sign in, change the key or remove Spindle. An AI agent
+To update later, tap **Update** in Spindle's library. No cable is needed.
+
+Run the same command again to repair, sign in, change the key or remove Spindle. An AI agent
 can guide you with [this skill](skills/install-spindle/SKILL.md).
 
 ## Use

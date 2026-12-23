@@ -107,16 +107,33 @@ pub fn send(request: &Request) -> io::Result<Reply> {
     Ok(Reply { status: head.status, retry_after: head.retry_after, body })
 }
 
-/// Saves a file, which has to say how long it is so a cut-off download is noticed.
-pub fn download(url: &str, path: &Path, most: u64) -> io::Result<()> {
-    let mut input = ask(&Request { method: Method::Get, url, token: None, body: None })?;
-    let head = read_head(&mut input)?;
+/// Saves a file, which has to say how long it is so a cut-off download is noticed. Another address
+/// it is passed on to has to be on a host that `trusted` accepts.
+pub fn download(url: &str, path: &Path, most: u64, trusted: fn(&str) -> bool) -> io::Result<()> {
+    const MOST_HOPS: usize = 5;
+    let mut url = url.to_owned();
+    let mut hops = 0;
+    let (mut input, head) = loop {
+        let request = Request { method: Method::Get, url: &url, token: None, body: None };
+        let mut input = ask(&request)?;
+        let head = read_head(&mut input)?;
+        let Some(next) =
+            head.location.clone().filter(|_| matches!(head.status, 301..=303 | 307 | 308))
+        else {
+            break (input, head);
+        };
+        hops += 1;
+        if hops > MOST_HOPS || !trusted(split(&next)?.0) {
+            return Err(invalid("passed on to an address that is not trusted"));
+        }
+        url = next;
+    };
     let length = head.length.filter(|length| *length <= most && !head.chunked);
     let (200, Some(length)) = (head.status, length) else {
         return Err(invalid("The server sent something unexpected."));
     };
     let mut file = File::create(path)?;
-    if io::copy(&mut input.take(length), &mut file)? != length {
+    if io::copy(&mut (&mut input).take(length), &mut file)? != length {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
     file.sync_all()
@@ -189,6 +206,7 @@ struct Head {
     length: Option<u64>,
     chunked: bool,
     retry_after: Option<u64>,
+    location: Option<String>,
 }
 
 fn read_head(input: &mut impl BufRead) -> io::Result<Head> {
@@ -200,7 +218,7 @@ fn read_head(input: &mut impl BufRead) -> io::Result<Head> {
         .and_then(|rest| rest.get(2..5))
         .and_then(|code| code.parse().ok())
         .ok_or_else(|| invalid("not an HTTP reply"))?;
-    let (mut length, mut chunked, mut retry_after) = (None, false, None);
+    let (mut length, mut chunked, mut retry_after, mut location) = (None, false, None, None);
     loop {
         line.clear();
         if lines.read_line(&mut line)? == 0 {
@@ -219,10 +237,11 @@ fn read_head(input: &mut impl BufRead) -> io::Result<Head> {
             }
             "transfer-encoding" => chunked = value.eq_ignore_ascii_case("chunked"),
             "retry-after" => retry_after = value.parse().ok(),
+            "location" => location = Some(value.to_owned()),
             _ => {}
         }
     }
-    Ok(Head { status, length, chunked, retry_after })
+    Ok(Head { status, length, chunked, retry_after, location })
 }
 
 fn read_body(input: &mut impl BufRead, head: &Head) -> io::Result<Vec<u8>> {
