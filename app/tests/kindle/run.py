@@ -33,7 +33,9 @@ sys.path.insert(0, str(HERE.parent.parent.parent / "kindle"))
 import test_install  # noqa: E402
 from port import KERNEL, Port  # noqa: E402
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
-SIZE = (1236, 1648)
+# Places are given for a Paperwhite 11. Other screens are SPINDLE_TEST_SIZE, such as 1072x1448.
+SIZE = tuple(map(int, os.environ.get("SPINDLE_TEST_SIZE", "1236x1648").split("x")))
+SCALE = SIZE[0] / 1236
 TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10",
          "aplay", "insmod", "rmmod"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
@@ -220,14 +222,18 @@ class Kindle:
             time.sleep(0.2)
 
     def tap(self, place):
-        x, y = place
+        x, y = on_screen(*place)
         subprocess.run(
             ["xdotool", "mousemove", str(x), str(y), "click", "1"],
             env=self.environment, check=True,
         )
 
-    def picture(self, left=0, top=0, width=SIZE[0], height=SIZE[1]):
-        """Part of the screen as grey values."""
+    def picture(self, *area):
+        """The screen, or a part of it, as grey values."""
+        (left, top), (width, height) = (0, 0), SIZE
+        if area:
+            left, top = on_screen(*area[:2])
+            width, height = (max(1, round(length * SCALE)) for length in area[2:])
         dump = subprocess.run(
             ["xwd", "-silent", "-root", "-display", self.display], capture_output=True, check=True
         ).stdout
@@ -240,11 +246,13 @@ class Kindle:
     def press_button(self):
         """Presses the black button of a message, wherever the text above has pushed it."""
         def find():
-            strip = self.picture(95, 500, 60, 1100)
-            rows = [strip[at:at + 60] for at in range(0, len(strip), 60)]
-            return next((500 + y for y, row in enumerate(rows) if not any(row)), None)
+            strip, wide = self.picture(95, 500, 60, 1100), round(60 * SCALE)
+            rows = [strip[at:at + wide] for at in range(0, len(strip), wide)]
+            return next((500 + y / SCALE for y, row in enumerate(rows) if not any(row)), None)
 
-        self.tap((200, wait(find, "a button") + 60))
+        x, y = round(200 * SCALE), round((wait(find, "a button") + 60) * SCALE)
+        subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"],
+                       env=self.environment, check=True)
 
     def screenshot(self, name):
         folder = pathlib.Path("target/screens")
@@ -375,6 +383,12 @@ def loads_a_song(kindle):
     time.sleep(0.3)
 
 
+def on_screen(x, y):
+    """What is at the bottom of the window stays there, whatever its shape."""
+    lower = SIZE[1] / SCALE - 1648 if y > 1200 else 0
+    return round(x * SCALE), round((y + lower) * SCALE)
+
+
 def steady(read, seconds=1.0):
     """Whether a value stays the same."""
     before = read()
@@ -427,11 +441,12 @@ def tapping_anywhere_is_harmless(kindle):
     sent = len(kindle.commands())
     kindle.tap((1128, 1575))
     wait(lambda: len(kindle.commands()) > sent, "the bar at the bottom to answer")
-    spots, edges = random.Random(7), [(0, 0), (0, 1647), (1235, 1647), (1235, 260), (618, 1647)]
+    spots, edges = random.Random(7), [
+        (x, y) for x in (0, SIZE[0] // 2, SIZE[0] - 1) for y in (0, 260, SIZE[1] - 1)]
     places = [(spots.randrange(SIZE[0]), spots.randrange(SIZE[1])) for _ in range(300)] + edges
     taps = [["mousemove", str(x), str(y), "mousedown", "1", "mouseup", "1",
              "sleep", "0.03"]
-            for x, y in places if x < 1000 or y > 200]
+            for x, y in places if x < 1000 * SCALE or y > 200 * SCALE]
     subprocess.run(["xdotool", *sum(taps, [])], env=kindle.environment, check=True)
     time.sleep(0.5)
     assert kindle.process.poll() is None, "Spindle ended"
@@ -441,7 +456,7 @@ def a_tap_is_answered_quickly(kindle):
     playing(kindle)
     area = (544, 1454, 148, 148)
     before = kindle.picture(*area)
-    subprocess.run(["xdotool", "mousemove", *map(str, PLAY), "mousedown", "1"],
+    subprocess.run(["xdotool", "mousemove", *map(str, on_screen(*PLAY)), "mousedown", "1"],
                    env=kindle.environment)
     began = time.time()
     wait(lambda: kindle.picture(*area) != before, "highlight", 2)
@@ -949,7 +964,7 @@ def reading_costs_little(kindle):
     """The battery cannot be measured here, but what drains it can."""
     playing(kindle)
     spends(kindle, "playing", cpu=20, wakes=60)
-    book = subprocess.Popen(["xlogo", "-geometry", "1236x1648+0+0"], env=kindle.environment)
+    book = subprocess.Popen(["xlogo", "-geometry", "%dx%d+0+0" % SIZE], env=kindle.environment)
     wait(lambda: 200 < kindle.picture(600, 20, 1, 1)[0], "the book")
     time.sleep(1)
     page, sound = kindle.picture(), kindle.sound()
@@ -1353,7 +1368,7 @@ def nobody_pairs_behind_a_book(kindle):
     kindle.environment["SPINDLE_TEST_QUIET"] = "4"
     kindle.start()
     wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
-    book = subprocess.Popen(["xlogo", "-geometry", "1236x1648+0+0"], env=kindle.environment)
+    book = subprocess.Popen(["xlogo", "-geometry", "%dx%d+0+0" % SIZE], env=kindle.environment)
     assert kindle.process.wait(12) == 0
     assert not kindle.lines("rules")
     book.kill()
@@ -1730,6 +1745,8 @@ def a_sign_in_file_that_cannot_be_saved(kindle):
 def music_from_a_phone_needs_no_sign_in(kindle):
     asks_to_sign_in(kindle)
     asked = kindle.picture()
+    middle = lambda: kindle.picture(0, 200, 1236, 1000)
+    asks = middle()
     kindle.push(type="playback_state", is_active=True, status="playing", volume=30, item={
         "uri": "spotify:track:0", "decorations": {
             "identity": {"name": "Paper Lanterns"}, "playback": {"duration_ms": 214000},
@@ -1743,15 +1760,15 @@ def music_from_a_phone_needs_no_sign_in(kindle):
     kindle.tap(LIBRARY)
     wait(lambda: steady(kindle.picture, 0.3), "a still screen")
     kindle.screenshot("live-sign-in-music")
-    assert kindle.picture(0, 200, SIZE[0], 1000) == asked[200 * SIZE[0]:1200 * SIZE[0]]
+    assert middle() == asks
     kindle.tap((1128, 1575))
     wait(lambda: kindle.commands()[-1] == "play", "play")
     # The next song leaves the instructions on screen, and a tap brings the music back.
     song(kindle, 8)
     time.sleep(0.5)
-    assert kindle.picture(0, 200, SIZE[0], 1000) == asked[200 * SIZE[0]:1200 * SIZE[0]]
+    assert middle() == asks
     kindle.tap((400, 1575))
-    wait(lambda: kindle.picture(0, 200, SIZE[0], 1000) != asked[200 * SIZE[0]:1200 * SIZE[0]], "the song")
+    wait(lambda: middle() != asks, "the song")
 
 
 def spotify_unreachable(kindle):
