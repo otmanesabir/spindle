@@ -1,15 +1,17 @@
 #!/usr/bin/perl
-# Installs, updates, repairs or removes Spindle on a Kindle that is connected with its cable.
+# Installs Spindle on a Kindle that is connected with its cable. On a Kindle that has Spindle it
+# updates or repairs it, signs in again, turns USB-C headphones on or off, or removes it.
 # Runs on a Mac or a Linux desktop and uses only programs they come with.
 #
 # usage: install.pl [--check | --remove] [--package FOLDER] [--kindle FOLDER]
 #   --check            prints what is there and what is missing as JSON, and changes nothing
-#   --remove           prepares removing Spindle
+#   --remove           goes straight to removing Spindle
 #   --package FOLDER   uses a built package instead of downloading one
 #   --kindle FOLDER    uses this folder as the Kindle's drive
 
 use strict;
 use warnings;
+use Fcntl qw(O_WRONLY O_CREAT O_EXCL O_NOFOLLOW);
 use IO::Socket::INET;
 
 # There is no public download yet. A release sets both: the https address of spindle-kindle.zip
@@ -25,6 +27,7 @@ my $mac = $^O eq 'darwin';
 
 my $key_page = 'https://developer.spotify.com/dashboard/soloist';
 my $app_page = 'https://developer.spotify.com/dashboard/create';
+my $apps_page = 'https://developer.spotify.com/dashboard';
 my $redirect = 'http://127.0.0.1:8898/callback';
 my $jailbreak_page = 'https://kindlemodding.org/jailbreaking/SpiderCat/';
 my $scopes = 'playlist-read-private playlist-read-collaborative user-library-read '
@@ -37,7 +40,7 @@ my $music_kb = 130_000;
 my $code_lasts = 8 * 60;
 
 my ($task, $given_package, $given_kindle) = ('install');
-my ($terminal, $terminal_mode, $download, $state);
+my ($terminal, $terminal_mode, $download, $state, $connected, @visitors);
 
 sub leave {
     my ($text, $code) = @_;
@@ -128,8 +131,20 @@ sub open_page {
 
 # ---------------------------------------------------------------- files
 
+# A Kindle's drive has no links. One that does could lead to the owner's own files.
+sub no_link {
+    my ($path) = @_;
+    return if !defined $connected || index($path, "$connected/") != 0;
+    my $at = $connected;
+    for my $name (split m{/}, substr($path, 1 + length $connected)) {
+        $at .= "/$name";
+        leave("$at is a link to another place. This is not how a Kindle looks, so nothing more was done.", 1) if -l $at;
+    }
+}
+
 sub content {
     my ($path) = @_;
+    no_link($path);
     return if !-f $path;
     open(my $in, '<:raw', $path) or return;
     local $/;
@@ -140,7 +155,10 @@ sub content {
 sub save {
     my ($path, $text) = @_;
     my $new = "$path.new";
-    my $done = open(my $out, '>:raw', $new);
+    no_link($path);
+    unlink $new;
+    my $done = sysopen(my $out, $new, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    binmode $out if $done;
     $done &&= print $out $text;
     $done &&= $out->flush && $out->sync;
     my $reason = $!;
@@ -177,6 +195,7 @@ sub put {
 
 sub erase {
     my ($path) = @_;
+    no_link($path);
     my $size = -s $path;
     if ($size && open(my $out, '+<:raw', $path)) {
         print $out ' ' x $size;
@@ -189,6 +208,7 @@ sub erase {
 
 sub digests {
     my @paths = @_;
+    no_link($_) for @paths;
     my ($tool) = grep { -x "/usr/bin/$_" || -x "/sbin/$_" || -x "/bin/$_" } qw(sha256sum shasum);
     my @command = ($tool || 'shasum') eq 'sha256sum' ? ('sha256sum') : ('shasum', '-a', '256');
     open(my $out, '-|', @command, '--', @paths) or return;
@@ -265,7 +285,8 @@ sub find_kindle {
     my @drives = drives();
     my @kindles = grep { present($_) } @drives;
     return (undef, 'several') if @kindles > 1;
-    return ($kindles[0], '') if @kindles && readable("$kindles[0]/documents");
+    ($connected) = @kindles;
+    return ($connected, '') if @kindles && readable("$connected/documents");
     return (undef, 'no access') if @kindles || grep { /kindle/i && !readable($_) } @drives;
     return (undef, 'not connected');
 }
@@ -442,20 +463,26 @@ sub challenge {
     return base64url(pack 'H*', $hex);
 }
 
-# The first line of a request. Browsers also open connections that stay silent.
+# A visitor and the first line of its request, or nothing after a second. Reads from all visitors
+# at once, because browsers also open connections that stay silent. `$other` is returned as it is.
 sub request {
-    my ($visitor) = @_;
-    my $text = '';
-    eval {
-        local $SIG{ALRM} = sub { die "silent\n" };
-        alarm 3;
-        while ($text !~ /\r\n\r\n/ && length $text < 8192) {
-            sysread($visitor, $text, 1024, length $text) or last;
-        }
-        alarm 0;
-    };
-    alarm 0;
-    return $text =~ /^(.*?)\r\n/ ? $1 : '';
+    my ($listener, $other) = @_;
+    my $ready = '';
+    vec($ready, fileno $_, 1) = 1 for $listener, $other // (), map { $_->[0] } @visitors;
+    return if select($ready, undef, undef, 1) < 1;
+    return $other if defined $other && vec($ready, fileno $other, 1);
+    for my $at (grep { vec($ready, fileno $visitors[$_][0], 1) } 0 .. $#visitors) {
+        my $visitor = $visitors[$at];
+        my $more = sysread($visitor->[0], $visitor->[1], 1024, length $visitor->[1]);
+        next if $more && $visitor->[1] !~ /\r\n\r\n/ && length $visitor->[1] < 8192;
+        splice @visitors, $at, 1;
+        return ($visitor->[0], $visitor->[1] =~ /^(.*?)\r\n/ ? $1 : '');
+    }
+    if (vec($ready, fileno $listener, 1) && (my $visitor = $listener->accept)) {
+        shift @visitors if @visitors >= 50;
+        push @visitors, [$visitor, ''];
+    }
+    return;
 }
 
 # What Spotify sent back: a code, or undef if the owner refused. Empty for any other visitor.
@@ -495,13 +522,11 @@ sub wait_for_code {
     }
     open_page($link);
     my $end = time + 10 * 60;
+    @visitors = ();
     while (time < $end) {
-        my $ready = '';
-        vec($ready, fileno $_, 1) = 1 for $listener, $terminal;
-        next if select($ready, undef, undef, 1) < 1;
-        return (undef, typed()) if vec($ready, fileno $terminal, 1);
-        my $visitor = $listener->accept or next;
-        my @answer = answer(request($visitor));
+        my ($visitor, $request) = request($listener, $terminal) or next;
+        return (undef, typed()) if $visitor == $terminal;
+        my @answer = answer($request);
         if (!@answer) {
             reply($visitor, '404 Not Found', 'Nothing here.');
         } elsif (defined $answer[0]) {
@@ -516,17 +541,37 @@ sub wait_for_code {
     return (undef, 's');
 }
 
+# The link Spindle has made on the Kindle and its Client ID. Anything could have written that file,
+# so the link must ask for exactly what Spindle needs.
+sub kindles_link {
+    my ($drive) = @_;
+    my ($link, $query) = (content("$drive/spindle/Sign in to Spotify.command") // '')
+        =~ m{^my \$link = '(https://accounts\.spotify\.com/authorize\?([\w%&=.~-]+))';$}m or return;
+    my %given;
+    for (split /&/, $query, -1) {
+        my ($name, $value) = /^(\w+)=([\w%.~-]+)\z/ or return;
+        return if exists $given{$name};
+        $given{$name} = $value;
+    }
+    my %wanted = (response_type => 'code', code_challenge_method => 'S256',
+        scope => escaped($scopes), redirect_uri => escaped($redirect));
+    return if grep { ($given{$_} // '') ne $wanted{$_} } keys %wanted;
+    return if ($given{client_id} // '') !~ /^[\w-]{8,64}\z/ || ($given{state} // '') !~ /^[\w-]{8,128}\z/
+        || ($given{code_challenge} // '') !~ /^[\w-]{43}\z/ || keys %given != 7;
+    return ($link, $given{client_id});
+}
+
 # Signs in with the Kindle's own link if it has made one: then its secret never leaves it.
 sub sign_in {
     my ($seen, $mine) = @_;
     my $folder = "$seen->{drive}/spindle";
-    my ($asked) = (content("$folder/Sign in to Spotify.command") // '')
-        =~ m{^my \$link = '(https://accounts\.spotify\.com/authorize\?[\w%&=.~+-]+)';$}m;
+    my ($asked, $client) = kindles_link($seen->{drive});
     if (!$mine->{code} || time - $mine->{code_at} > $code_lasts) {
         delete $mine->{code};
-        return if $mine->{later} || !(defined $asked || $mine->{client} && $seen->{key} ne 'used');
+        return if $mine->{later} || !(defined $asked || $mine->{client});
+        $client //= $mine->{client};
         print "\nNow sign in to Spotify in your browser and press Agree, so your library shows up on the\n",
-            "Kindle. Your password goes to Spotify only.\n\n",
+            "Kindle. Your password goes to Spotify only. The app's Client ID is $client.\n\n",
             "  Page closed?                      Press Return here to open it again.\n",
             defined $asked ? '' : "  \"Invalid client\"?                 Type c and Return to enter the Client ID again.\n",
             "  Redirect address is wrong?        Add $redirect to your app at\n",
@@ -549,7 +594,7 @@ sub sign_in {
             } elsif ($typed =~ /^c/i && !defined $asked) {
                 delete $mine->{client};
                 ask_client($mine);
-                write_setup($folder, $mine);
+                write_setup($folder, $mine) if defined $mine->{key};
             }
         }
     }
@@ -584,12 +629,14 @@ sub ask_key {
 
 sub ask_client {
     my ($mine) = @_;
+    print "\nSpindle needs the Client ID of the Spotify app you made for it, not of another one. In the page\n",
+        "that opens, choose your app. The Client ID is under Basic Information.\n" if $mine->{choice} eq 'sign in';
     print "\nSpindle also needs a Spotify app of your own. In the page that opens, fill in:\n\n",
         "  App name        Spindle\n",
         "  Description     A music player for my Kindle\n",
         "  Redirect URI    $redirect   (then press Add)\n\n",
-        "Accept the terms if you agree, save, and copy the Client ID.\n";
-    open_page($app_page);
+        "Accept the terms if you agree, save, and copy the Client ID.\n" if $mine->{choice} eq 'install';
+    open_page($mine->{choice} eq 'install' ? $app_page : $apps_page);
     while (!defined $mine->{client}) {
         my $client = ask('Client ID:');
         if ($client =~ /^[\w-]{8,64}$/ && $client ne ($mine->{key} // '')) {
@@ -621,6 +668,35 @@ sub wait_for_kindle {
     }
 }
 
+# On a Kindle that has Spindle. An install that was interrupted goes on without this.
+sub choose {
+    my ($seen, $mine) = @_;
+    my $usb_c = $seen->{usb_c} eq 'on' ? 'Turn off USB-C headphones'
+        : $seen->{usb_c} eq 'off' ? 'Turn on USB-C headphones (experimental)'
+        : "USB-C headphones (only possible with software $tried_firmware)";
+    print "\n", $seen->{spindle} eq 'installed' ? 'Spindle is already on it and complete.'
+        : $seen->{spindle} eq 'incomplete' ? 'The copy of Spindle on it is incomplete.'
+        : 'Another version of Spindle is on it.', "\n\n",
+        '  1  Update or repair Spindle', $seen->{asks} ? ', and sign in' : '', "\n",
+        "  2  Sign in to Spotify again\n",
+        "  3  $usb_c\n",
+        "  4  Remove Spindle\n";
+    while (!defined $mine->{choice}) {
+        my $typed = ask('Type a number and press Return. Return alone is 1:');
+        if ($typed eq '' || $typed eq '1') {
+            $mine->{choice} = 'update';
+        } elsif ($typed eq '2') {
+            $mine->{choice} = 'sign in';
+        } elsif ($typed eq '3' && $seen->{usb_c} ne 'not possible') {
+            $mine->{usb_c} = 'off';
+            ask_usb_c($mine) if $seen->{usb_c} eq 'off';
+            $mine->{choice} = 'update' if $mine->{usb_c} ne $seen->{usb_c};
+        } elsif ($typed eq '4') {
+            $mine->{choice} = 'remove';
+        }
+    }
+}
+
 sub approve {
     my ($seen, $mine) = @_;
     return if $mine->{approved};
@@ -630,13 +706,16 @@ sub approve {
     if ($seen->{model} eq 'other') {
         leave('This is another Kindle model. Spindle was made for the Paperwhite of the 11th generation only. Nothing was changed.', 1);
     }
-    if ($seen->{model} eq 'unknown' && $seen->{key} ne 'used') {
-        agreed('Is it a Paperwhite of the 11th generation, from 2021, with a 6.8 inch screen?')
+    if ($seen->{key} eq 'used') {
+        choose($seen, $mine);
+        return if $mine->{choice} eq 'remove';
+    } else {
+        $mine->{choice} = 'install';
+        $seen->{model} ne 'unknown'
+            or agreed('Is it a Paperwhite of the 11th generation, from 2021, with a 6.8 inch screen?')
             or leave('Spindle was made for that model only. Nothing was changed.', 1);
-    }
-    if (!$seen->{jailbreak} && $seen->{key} ne 'used') {
-        print "\n$jailbreak_text\n";
-        agreed('Is this Kindle already jailbroken?') or leave('Nothing was changed.', 1);
+        print "\n$jailbreak_text\n" if !$seen->{jailbreak};
+        $seen->{jailbreak} or agreed('Is this Kindle already jailbroken?') or leave('Nothing was changed.', 1);
     }
     while ($seen->{missing}) {
         print "\n", space_text($seen), "\n";
@@ -644,12 +723,12 @@ sub approve {
         leave('The Kindle was disconnected. Nothing was changed.', 1) if !present($seen->{drive});
         $seen = look($seen->{drive}, $mine->{package}, $mine->{took_key});
     }
-    my $what = $seen->{spindle} eq 'installed' ? 'Spindle is already on it and complete.'
-        : $seen->{spindle} eq 'not installed' ? 'This copies Spindle to the Kindle: the folder spindle and documents/Spindle.sh.'
-        : 'This renews the copy of Spindle on the Kindle. Your sign-in stays.';
-    print "\n$what Your books are not touched, and the installer can remove Spindle again.\n";
-    ask_usb_c($mine) if $seen->{usb_c} eq 'off';
-    ask('Press Return to go on, or Control-C to stop.');
+    if ($mine->{choice} eq 'install') {
+        print "\nThis copies Spindle to the Kindle: the folder spindle and documents/Spindle.sh. Your books are not\n",
+            "touched, and this installer can remove Spindle again.\n";
+        ask_usb_c($mine) if $seen->{usb_c} eq 'off';
+        ask('Press Return to go on, or Control-C to stop.');
+    }
     $mine->{approved} = 1;
 }
 
@@ -706,10 +785,12 @@ sub install_on {
         $seen = look($drive, $mine->{package}, $mine->{took_key});
     }
     approve($seen, $mine);
-    erase("$drive/spindle/$_.new") for 'setup.txt', 'sign-in.txt';
-    erase("$drive/spindle/setup.txt") if $seen->{key} eq 'used';
-    if ($seen->{key} ne 'used') {
-        $mine->{first} = 1;
+    return remove_from($drive, $mine) if $mine->{choice} eq 'remove';
+    erase("$drive/spindle/$_.new") for 'setup.txt', 'sign-in.txt', 'sign-in-code.txt';
+    if ($seen->{key} eq 'used') {
+        erase("$drive/spindle/setup.txt");
+        ask_client($mine) if $mine->{choice} eq 'sign in' && !defined $mine->{client} && !kindles_link($drive);
+    } else {
         ask_key($mine, $seen->{entered}{soloist_key}) if !defined $mine->{key};
         $mine->{client} //= $seen->{entered}{client_id};
         ask_client($mine) if !defined $mine->{client};
@@ -718,6 +799,21 @@ sub install_on {
     copy_package($seen, $mine->{package});
     set_usb_c($drive, $mine) if defined $mine->{usb_c};
     sign_in($seen, $mine);
+    eject($drive);
+}
+
+sub remove_from {
+    my ($drive, $mine) = @_;
+    my $folder = "$drive/spindle";
+    $mine->{script} //= content("$folder/Uninstall Spindle.sh")
+        // content(($mine->{package} // checked_package()) . '/spindle/Uninstall Spindle.sh');
+    if (!$mine->{agreed}) {
+        agreed("This removes Spindle, Spotify's player and your sign-in from the Kindle. Your books stay. Go on?")
+            or leave('Nothing was changed.', 1);
+        $mine->{agreed} = 1;
+    }
+    put("$drive/documents/Uninstall Spindle.sh", $mine->{script});
+    erase("$folder/$_"), erase("$folder/$_.new") for 'setup.txt', 'sign-in.txt', 'sign-in-code.txt';
     eject($drive);
 }
 
@@ -735,35 +831,21 @@ sub with_kindle {
     }
 }
 
-sub install {
-    my %mine = (package => checked_package());
-    with_kindle(sub { install_on($_[0], \%mine) });
-    print "\nThe Kindle is ejected. What is left to do:\n\n  1. Unplug the Kindle and tap Spindle in its library",
-        $mine{signed} ? " now. The sign-in only\n     works for a few minutes.\n" : ".\n";
-    print "  2. Wait a minute while it downloads Spotify's player.\n",
-        "  3. On your phone, in the same Wi-Fi, start a song in Spotify and choose Spindle as the device.\n" if $mine{first};
-    print "\n";
-}
-
-sub remove_from {
-    my ($drive, $mine) = @_;
-    my $folder = "$drive/spindle";
-    $mine->{script} //= content("$folder/Uninstall Spindle.sh") // content(checked_package() . '/spindle/Uninstall Spindle.sh');
-    if (!$mine->{approved}) {
-        agreed("This removes Spindle, Spotify's player and your sign-in from the Kindle. Your books stay. Go on?")
-            or leave('Nothing was changed.', 1);
-        $mine->{approved} = 1;
-    }
-    put("$drive/documents/Uninstall Spindle.sh", $mine->{script});
-    erase("$folder/$_") for 'setup.txt', 'setup.txt.new', 'sign-in.txt', 'sign-in.txt.new', 'sign-in-code.txt';
-    eject($drive);
-}
-
-sub remove {
-    my %mine;
-    with_kindle(sub { remove_from($_[0], \%mine) });
+sub work {
+    my %mine = $task eq 'remove' ? (choice => 'remove') : (package => checked_package());
+    with_kindle(sub { ($mine{choice} // '') eq 'remove' ? remove_from($_[0], \%mine) : install_on($_[0], \%mine) });
     leave("The Kindle is ejected. Unplug it and tap Uninstall Spindle in its library. That removes the\n"
-        . 'rest, including the sign-in, which no computer can reach.', 0);
+        . 'rest, including the sign-in, which no computer can reach.', 0) if $mine{choice} eq 'remove';
+    my @left = ('Unplug the Kindle and tap Spindle in its library'
+        . ($mine{signed} ? " now. The sign-in only\n     works for a few minutes." : '.'));
+    push @left, "Wait a minute while it downloads Spotify's player.",
+        'On your phone, in the same Wi-Fi, start a song in Spotify and choose Spindle as the device.'
+        if $mine{choice} eq 'install';
+    push @left, 'Plug in your USB-C headphones while Spindle is open. Start with a low volume.'
+        if ($mine{usb_c} // '') eq 'on';
+    print "\nThe Kindle is ejected. What is left to do:\n\n";
+    print "  $_. $left[$_ - 1]\n" for 1 .. @left;
+    print "\n";
 }
 
 sub main {
@@ -783,7 +865,7 @@ sub main {
     return check() if $task eq 'check';
     $SIG{INT} = $SIG{TERM} = $SIG{HUP} = sub { leave('Stopped. Run the command again to go on.', 130) };
     open_terminal();
-    $task eq 'remove' ? remove() : install();
+    work();
 }
 
 main();

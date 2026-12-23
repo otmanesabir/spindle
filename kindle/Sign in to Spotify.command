@@ -14,6 +14,7 @@ my $link = '@LINK@';
 my $minutes = 10;
 my ($state) = $link =~ /&state=([\w-]+)/ or finish("This file is damaged. Tap Spindle on your Kindle to get a new one.", 1);
 my $file = dirname(abs_path($0)) . '/sign-in-code.txt';
+my @visitors;
 $SIG{PIPE} = 'IGNORE';
 $| = 1;
 
@@ -23,20 +24,26 @@ sub finish {
     exit $code;
 }
 
-# The first line of a request. Browsers also open connections that stay silent.
+# A visitor and the first line of its request, or nothing after a second. Reads from all visitors
+# at once, because browsers also open connections that stay silent. `$other` is returned as it is.
 sub request {
-    my ($visitor) = @_;
-    my $text = '';
-    eval {
-        local $SIG{ALRM} = sub { die "silent\n" };
-        alarm 3;
-        while ($text !~ /\r\n\r\n/ && length $text < 8192) {
-            sysread($visitor, $text, 1024, length $text) or last;
-        }
-        alarm 0;
-    };
-    alarm 0;
-    return $text =~ /^(.*?)\r\n/ ? $1 : '';
+    my ($listener, $other) = @_;
+    my $ready = '';
+    vec($ready, fileno $_, 1) = 1 for $listener, $other // (), map { $_->[0] } @visitors;
+    return if select($ready, undef, undef, 1) < 1;
+    return $other if defined $other && vec($ready, fileno $other, 1);
+    for my $at (grep { vec($ready, fileno $visitors[$_][0], 1) } 0 .. $#visitors) {
+        my $visitor = $visitors[$at];
+        my $more = sysread($visitor->[0], $visitor->[1], 1024, length $visitor->[1]);
+        next if $more && $visitor->[1] !~ /\r\n\r\n/ && length $visitor->[1] < 8192;
+        splice @visitors, $at, 1;
+        return ($visitor->[0], $visitor->[1] =~ /^(.*?)\r\n/ ? $1 : '');
+    }
+    if (vec($ready, fileno $listener, 1) && (my $visitor = $listener->accept)) {
+        shift @visitors if @visitors >= 50;
+        push @visitors, [$visitor, ''];
+    }
+    return;
 }
 
 # What Spotify sent back: a code, or undef if the owner refused. Empty for any other visitor.
@@ -74,7 +81,7 @@ sub reply {
 }
 
 my $listener = IO::Socket::INET->new(
-    LocalAddr => '127.0.0.1', LocalPort => 8898, Listen => 5, ReuseAddr => 1, Timeout => 5,
+    LocalAddr => '127.0.0.1', LocalPort => 8898, Listen => 5, ReuseAddr => 1,
 ) or finish("Another program on this Mac uses port 8898 ($!). If another sign-in window is open, "
     . "close it. Then open this file again.", 1);
 
@@ -85,8 +92,8 @@ system('open', $link) == 0 or print "\nOpen this address in your browser:\n\n$li
 
 my $end = time + $minutes * 60;
 while (time < $end) {
-    my $visitor = $listener->accept or next;
-    my @answer = answer(request($visitor));
+    my ($visitor, $request) = request($listener) or next;
+    my @answer = answer($request);
     if (!@answer) {
         reply($visitor, '404 Not Found', 'Nothing here.');
         next;

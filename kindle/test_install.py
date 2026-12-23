@@ -86,7 +86,6 @@ class Computer:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         self.process, self.text, self.seen, self.changes = None, "", 0, {}
-        self.usb_c, self.asked_usb_c = False, False
 
     def serial(self, *serials):
         shutil.rmtree(self.root / "usb", ignore_errors=True)
@@ -223,15 +222,22 @@ class Computer:
     def agrees(self, query, answer="code=a%2Fcode"):
         return self.visit(f"/callback?{answer}&state={query['state']}")
 
-    def to_the_key(self):
-        if not self.asked_usb_c:
-            self.sees("experiment").sees("Turn on USB-C headphones?").types("y\n" if self.usb_c else "\n")
+    def to_the_key(self, usb_c="\n"):
+        """Answers what is asked before a first install."""
+        self.sees("This copies Spindle")
+        if usb_c:
+            self.sees("experiment").sees("Turn on USB-C headphones?").types(usb_c)
         self.sees("Press Return to go on").types("\n")
         return self
 
-    def installs(self):
+    def chooses(self, typed, state="already on it and complete"):
+        """Answers what is asked on a Kindle that has Spindle."""
+        self.sees(state).sees("Remove Spindle").sees("Return alone is 1").types(typed + "\n")
+        return self
+
+    def installs(self, usb_c="\n"):
         """Everything from the first question to the end."""
-        self.to_the_key().pastes("Key:", KEY + "\n")
+        self.to_the_key(usb_c).pastes("Key:", KEY + "\n")
         self.pastes("Client ID:", CLIENT + "\n")
         query = self.page()
         assert "Go back to the Terminal" in self.agrees(query)
@@ -345,23 +351,40 @@ def usb_c_headphones_are_a_choice(computer):
     text = computer.ends()
     assert marker not in computer.is_installed() and "tried on one Paperwhite" in text
     computer.plug_again()
-    computer.usb_c = True
-    computer.start().to_the_key().sees("still has the key").pastes("Key:", "\n")
+    computer.start().to_the_key("y\n").sees("still has the key").pastes("Key:", "\n")
     computer.agrees(computer.page(0))
-    computer.ends()
+    assert "Plug in your USB-C headphones" in computer.ends()
     assert "delete this file" in computer.is_installed()[marker]
     computer.plug_again()
     assert computer.check()["usb_c"] == "on"
-    for path in (computer.kindle / "spindle").glob("*.txt"):
-        path.unlink()
+    for name in ("setup.txt", "sign-in.txt"):
+        (computer.kindle / "spindle" / name).unlink()
+    computer.start().sees("Turn off USB-C headphones").types("3\n")
+    computer.ends()
+    assert marker not in computer.is_installed()
+    computer.plug_again()
+    assert computer.check()["usb_c"] == "off"
+    computer.start().sees("Turn on USB-C headphones (exp").types("3\n").sees("Turn on USB-C headphones?").types("n\n")
+    computer.sees("Return alone is 1").types("3\n").sees("Turn on USB-C headphones?").types("y\n")
+    computer.ends()
+    assert marker in computer.is_installed()
+    computer.plug_again()
+    computer.start().chooses("1")
+    computer.ends()
+    assert marker in computer.is_installed(), "an update turned them off"
+    computer.plug_again()
+    (computer.kindle / marker).unlink()
     for version in ("5.19.3", "5.19"):
         (computer.kindle / "system/version.txt").write_text(f"Kindle {version} (4410 030)\n")
         assert computer.check()["usb_c"] == "not possible"
-        computer.asked_usb_c = True
-        computer.start().to_the_key()
-        assert "USB-C" not in computer.ends()
+        computer.start().sees("only possible with software 5.19.2").sees("Return alone is 1").types("3\n")
+        computer.sees("Return alone is 1").types("\n")
+        assert "experiment" not in computer.ends()
         assert marker not in computer.is_installed()
         computer.plug_again()
+    shutil.rmtree(computer.kindle / "spindle")
+    computer.start().installs(usb_c="")
+    assert "USB-C" not in computer.ends()
 
 
 def the_wrong_kindle_is_left_alone(computer):
@@ -396,15 +419,18 @@ def missing_space_is_named(computer):
     assert computer.is_installed()["filler"] == "mine"
 
 
+FRESH = "sysopen(my $out, $new, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);"
+
+
 def a_kindle_that_fills_up_can_be_finished_later(computer):
     computer.plug()
     (computer.kindle / "spindle/package").mkdir(parents=True)
-    full = computer.kindle / "spindle/package/spindle.new"
-    full.symlink_to("/dev/full")
+    computer.changes = {FRESH: FRESH + " open($out, '>', '/dev/full') if $path =~ m{/package/spindle\\z};"}
     computer.start().to_the_key().pastes("Key:", KEY + "\n").pastes("Client ID:", CLIENT + "\n")
     computer.sees("The Kindle is full.")
     computer.ends(1)
-    assert not full.is_symlink() and not (computer.kindle / "documents/Spindle.sh").exists()
+    computer.changes = {}
+    assert not list(computer.kindle.rglob("*.new")) and not (computer.kindle / "documents/Spindle.sh").exists()
     assert computer.check()["next"] == "install"
     computer.start().to_the_key().sees("still has the key").pastes("Key:", "\n")
     computer.agrees(computer.page(0))
@@ -496,14 +522,14 @@ def a_second_run_updates_and_repairs(computer):
     (computer.root / "free").write_text("9000")
     kept = computer.kindle / "spindle/package/licences.txt"
     before = kept.stat().st_ino
-    computer.start().sees("already on it and complete").to_the_key().sees("What is left to do")
+    computer.start().chooses("").sees("What is left to do")
     text = computer.ends()
     assert "Copying" not in text and "Key:" not in text and "On your phone" not in text, text
     computer.plug_again()
     shutil.rmtree(computer.package)
     make_package(computer.package, "2")
     assert computer.check()["spindle"] == "another version"
-    computer.start().sees("Your sign-in stays").to_the_key().sees("What is left to do")
+    computer.start().chooses("1", "Another version").sees("What is left to do")
     computer.ends()
     files = computer.is_installed()
     assert (computer.ejected / "spindle/package/licences.txt").stat().st_ino == before
@@ -512,7 +538,7 @@ def a_second_run_updates_and_repairs(computer):
     (computer.kindle / "spindle/package/player/libc.so.6").write_text("damaged")
     (computer.kindle / "documents/Spindle.sh").unlink()
     assert computer.check()["next"] == "install"
-    computer.start().to_the_key()
+    computer.start().chooses("1", "is incomplete")
     computer.ends()
     computer.is_installed()
 
@@ -527,7 +553,7 @@ def an_empty_setup_file_is_asked_about(computer):
     assert (found["key"], found["missing_mb"], found["next"]) == ("unclear", 0, "open"), found
     computer.start().sees("Has it played music").types("n\n").sees("short of free space")
     computer.types("\x03").ends(130)
-    computer.start().sees("Has it played music").types("y\n").to_the_key()
+    computer.start().sees("Has it played music").types("y\n").chooses("")
     text = computer.ends()
     assert "Key:" not in text and not (computer.ejected / "spindle/setup.txt").exists(), text
     computer.plug_again()
@@ -548,13 +574,22 @@ def a_browser_that_keeps_its_program_running(computer):
     computer.is_installed()
 
 
+def kindles_link():
+    """As app/src/oauth.rs makes it."""
+    scopes = re.search(r'SCOPES: &str = "(.*?)";', (HERE.parent / "app/src/oauth.rs").read_text(), re.S)[1]
+    values = {"client_id": CLIENT, "scope": re.sub(r"\\\s+", "", scopes), "response_type": "code",
+              "redirect_uri": "http://127.0.0.1:8898/callback", "state": "from-the-Kindle",
+              "code_challenge_method": "S256", "code_challenge": "c" * 43}
+    return "https://accounts.spotify.com/authorize?" + urllib.parse.urlencode(values, quote_via=urllib.parse.quote)
+
+
 def the_kindles_own_link_is_used(computer):
     used_by_the_kindle(computer)
     template = (HERE / SCRIPT).read_text()
-    link = "https://accounts.spotify.com/authorize?client_id=x&scope=a%20b&state=from-the-Kindle"
+    link = kindles_link()
     asks = computer.kindle / "spindle" / SCRIPT
     asks.write_text(template.replace("@LINK@", link))
-    computer.start().to_the_key()
+    computer.start().sees(", and sign in").types("\n").sees(f"Client ID is {CLIENT}")
     query = computer.page(0)
     assert query["state"] == "from-the-Kindle"
     computer.agrees(query)
@@ -563,10 +598,19 @@ def the_kindles_own_link_is_used(computer):
     assert files["spindle/sign-in-code.txt"] == "a/code\n" and "spindle/sign-in.txt" not in files
 
     computer.plug_again()
-    asks.write_text(template.replace("@LINK@", "https://evil.example/authorize?state=x"))
-    computer.start().to_the_key()
-    computer.ends()
-    assert not (computer.root / "opened").exists(), "a page of someone else was opened"
+    for old, new in (
+        ("accounts.spotify.com", "evil.example"), ("127.0.0.1%3A8898%2Fcallback", "evil.example"),
+        ("user-library-read", "user-library-modify"), ("&response_type=code", "&response_type=token"),
+        ("&code_challenge_method=S256", ""), ("&code_challenge=", "&code_challenge=x"),
+        ("&state=", "&show_dialog=true&state="), ("&state=", "&client_id=attackers-app&state="),
+        ("&state=from-the-Kindle", ""),
+    ):
+        assert link.count(old) == 1, old
+        asks.write_text(template.replace("@LINK@", link.replace(old, new)))
+        computer.start().chooses("")
+        computer.ends()
+        assert not (computer.root / "opened").exists(), f"a page of someone else was opened: {new}"
+        computer.plug_again()
 
 
 STEP = """
@@ -636,6 +680,73 @@ def a_download_is_checked(computer):
     computer.ends(1)
 
 
+def signing_in_again(computer):
+    used_by_the_kindle(computer)
+    computer.start().chooses("2").sees("not of another one").pastes("Client ID:", CLIENT + "\n")
+    query = computer.page(1)
+    assert query["client_id"] == CLIENT
+    computer.types("c\n").pastes("Client ID:", CLIENT[::-1] + "\n")
+    query = computer.page(3)
+    computer.agrees(query)
+    text = computer.ends()
+    files = computer.is_installed()
+    assert "Key:" not in text and "spindle/setup.txt" not in files, text
+    assert pair(files)["client_id"] == query["client_id"] == CLIENT[::-1]
+    assert (computer.root / "opened").read_text().startswith("https://developer.spotify.com/dashboard\n")
+
+
+def links_on_the_drive_are_not_followed(computer):
+    """A drive that only looks like a Kindle must not reach the owner's own files."""
+    mine = computer.root / "mine"
+    mine.mkdir()
+    for name in ("config", "notes", "private"):
+        (mine / name).write_text(f"my {name}")
+    spindle = computer.kindle / "spindle"
+    for link, target in {
+        "spindle": mine, "documents/Spindle.sh": mine / "notes", "spindle/setup.txt": mine / "config",
+        "spindle/package": mine, "spindle/usb-c.txt": mine / "new", "spindle/sign-in.txt": mine / "private",
+        "spindle/Uninstall Spindle.sh": mine / "private",
+    }.items():
+        shutil.rmtree(computer.volumes, ignore_errors=True)
+        computer.plug()
+        if link != "spindle":
+            spindle.mkdir()
+        (computer.kindle / link).symlink_to(target)
+        if link not in ("spindle/usb-c.txt", "spindle/sign-in.txt"):
+            computer.start(*["--remove"] if "Uninstall" in link else [])
+        else:
+            computer.start().to_the_key("y\n").pastes("Key:", KEY + "\n").pastes("Client ID:", CLIENT + "\n")
+            if "sign-in" in link:
+                computer.agrees(computer.page())
+        computer.sees("is a link to another place")
+        computer.ends(1)
+    # What is left of a copy that was interrupted is replaced, not followed.
+    shutil.rmtree(computer.volumes)
+    computer.plug()
+    spindle.mkdir()
+    (spindle / "sign-in.txt.new").symlink_to(mine / "config")
+    (computer.kindle / "documents/Spindle.sh.new").symlink_to(mine / "notes")
+    computer.start().to_the_key().sees("sign-in.txt.new is a link")
+    computer.ends(1)
+    (spindle / "sign-in.txt.new").unlink()
+    computer.start().installs()
+    computer.ends()
+    computer.is_installed()
+    assert computer.files(mine) == {name: f"my {name}" for name in ("config", "notes", "private")}
+
+
+def silent_visitors_do_not_hold_up_the_sign_in(computer):
+    computer.plug().start().to_the_key().pastes("Key:", KEY + "\n").pastes("Client ID:", CLIENT + "\n")
+    query = computer.page()
+    silent = [wait(lambda: connected(computer.port), "the installer") for _ in range(60)]
+    began = time.time()
+    assert "Go back" in computer.agrees(query)
+    assert time.time() - began < 1, "silent visitors were waited for"
+    computer.ends()
+    for visitor in silent:
+        visitor.close()
+
+
 def removing_is_prepared(computer):
     computer.plug().start().installs()
     computer.ends()
@@ -650,6 +761,12 @@ def removing_is_prepared(computer):
     files = computer.files()
     assert files["documents/Uninstall Spindle.sh"] == files["spindle/Uninstall Spindle.sh"]
     assert not {"spindle/setup.txt", "spindle/sign-in.txt", "spindle/sign-in.txt.new"} & set(files)
+    computer.plug_again()
+    (computer.kindle / "documents/Uninstall Spindle.sh").unlink()
+    (computer.root / "free").write_text("0")
+    computer.start().chooses("4").sees("Go on?").types("y\n").sees("tap Uninstall Spindle")
+    computer.ends()
+    assert "documents/Uninstall Spindle.sh" in computer.files()
 
 
 def stopping_leaves_a_usable_terminal(computer):

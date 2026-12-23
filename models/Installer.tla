@@ -1,6 +1,7 @@
 ----------------------------- MODULE Installer -----------------------------
 (* Installing, updating, repairing, opening and removing Spindle             *)
-(* (kindle/Spindle.sh and kindle/Uninstall Spindle.sh). Power can be lost    *)
+(* (kindle/Spindle.sh and kindle/Uninstall Spindle.sh), with what the        *)
+(* computer does to the drive (kindle/install.pl). Power can be lost         *)
 (* between any two steps, and whatever was written since the last sync may    *)
 (* then be damaged.                                                          *)
 
@@ -13,6 +14,7 @@ VARIABLES
     space,     \* "plenty", "some" (enough for an update but not for music) or "none"
     book,      \* whether Spindle.sh is in the library
     setup,     \* the setup file: "none", "there", or "stored" once the key was taken from it
+    usb,       \* whether the drive has the file that turns USB-C headphones on
     file,      \* the installed files
     new,       \* the copies next to them that wait to replace them
     place,     \* where the library is
@@ -24,7 +26,7 @@ VARIABLES
     left       \* what the uninstaller still has to remove
 
 script == <<file, new, place, folder, list, disk, draft>>
-owner == <<package, space, book, setup>>
+owner == <<package, space, book, setup, usb>>
 vars == <<owner, script, step, left>>
 
 Nothing == [is |-> "none", safe |-> TRUE]
@@ -39,7 +41,7 @@ TypeOK ==
     /\ {list.is, disk.is} \subseteq Versions \cup {"none", "torn"}
 
 Init ==
-    /\ package = "v1" /\ space = "plenty" /\ book = TRUE /\ setup = "there"
+    /\ package = "v1" /\ space = "plenty" /\ book = TRUE /\ setup = "there" /\ usb = FALSE
     /\ file = [f \in Files |-> Nothing] /\ new = [f \in Files |-> Nothing]
     /\ place = "none" /\ folder = Nothing /\ list = Nothing /\ disk = Nothing /\ draft = Nothing
     /\ step = "off" /\ left = {}
@@ -63,7 +65,7 @@ Openable ==
 On(f, p) == f = "library" /\ place = p
 
 Gone ==
-    /\ package = "none" /\ setup = "none" /\ ~book
+    /\ package = "none" /\ setup = "none" /\ ~book /\ ~usb
     /\ folder.is = "none" /\ list.is = "none" /\ place = "none"
     /\ \A f \in Files: file[f].is = "none" /\ new[f].is = "none"
 
@@ -175,7 +177,7 @@ Setup ==
     /\ step = "setup"
     /\ setup' = IF setup = "none" THEN "there" ELSE setup
     /\ step' = "open"
-    /\ UNCHANGED <<package, space, book, script, left>>
+    /\ UNCHANGED <<package, space, book, usb, script, left>>
 
 Open ==
     /\ step = "open"
@@ -188,13 +190,14 @@ RemoveBook ==
     /\ "book" \in left
     /\ left' = left \ {"book"}
     /\ book' = FALSE
-    /\ UNCHANGED <<package, space, setup, script, step>>
+    /\ UNCHANGED <<package, space, setup, usb, script, step>>
 
 RemoveDrive ==
     /\ step = "remove"
     /\ left = {"drive", "home"}
     /\ left' = {"home"}
     /\ package' = "none"
+    /\ usb' = FALSE
     /\ setup' = IF setup = "stored" THEN "stored" ELSE "none"
     /\ file' = [f \in Files |-> IF On(f, "drive") THEN Nothing ELSE file[f]]
     /\ new' = [f \in Files |-> IF On(f, "drive") THEN Nothing ELSE new[f]]
@@ -212,7 +215,7 @@ RemoveHome ==
     /\ folder' = Nothing
     /\ list' = Nothing
     /\ disk' = Nothing
-    /\ UNCHANGED <<package, space, book, draft, step>>
+    /\ UNCHANGED <<package, space, book, usb, draft, step>>
 
 Removed ==
     /\ step = "remove"
@@ -248,7 +251,7 @@ PowerLoss ==
     /\ disk' = list'
     /\ draft' = Nothing
     /\ space' = "plenty"
-    /\ UNCHANGED <<package, book, setup, place>>
+    /\ UNCHANGED <<package, book, setup, usb, place>>
 
 \* A missing file is treated like a damaged one.
 Damage ==
@@ -266,7 +269,7 @@ Tap ==
     /\ book
     /\ step' = "check"
     /\ space' \in {"plenty", "some", "none"}
-    /\ UNCHANGED <<package, book, setup, script, left>>
+    /\ UNCHANGED <<package, book, setup, usb, script, left>>
 
 TapUninstall ==
     /\ step = "off"
@@ -278,14 +281,14 @@ Close ==
     /\ step \in {"shown", "failed", "removed", "still there"}
     /\ step' = "off"
     /\ space' = "plenty"
-    /\ UNCHANGED <<package, book, setup, script, left>>
+    /\ UNCHANGED <<package, book, setup, usb, script, left>>
 
 \* The program takes the key from the setup file and deletes that file.
 TakeKey ==
     /\ step = "shown"
     /\ setup = "there"
     /\ setup' = "stored"
-    /\ UNCHANGED <<package, space, book, script, step, left>>
+    /\ UNCHANGED <<package, space, book, usb, script, step, left>>
 
 \* The computer copies the checksums after the files they list, and what is tapped comes last. A
 \* cable that comes out earlier leaves a package that ChangeDrive calls bad.
@@ -293,20 +296,27 @@ CopyPackage ==
     /\ step = "off"
     /\ package' = "v2"
     /\ setup' = IF setup = "stored" THEN "stored" ELSE "there"
-    /\ UNCHANGED <<space, book, script, step, left>>
+    /\ UNCHANGED <<space, book, usb, script, step, left>>
 
 CopyBook ==
     /\ step = "off"
     /\ package = "v2"
     /\ book' = TRUE
-    /\ UNCHANGED <<package, space, setup, script, step, left>>
+    /\ UNCHANGED <<package, space, setup, usb, script, step, left>>
+
+\* The owner's choice in the installer.
+SwitchUsb ==
+    /\ step = "off"
+    /\ package = "v2"
+    /\ usb' = ~usb
+    /\ UNCHANGED <<package, space, book, setup, script, step, left>>
 
 \* Everything else that happens to the drive over USB.
 ChangeDrive ==
     /\ step = "off"
     /\ \/ package' \in {"bad", "none"} /\ UNCHANGED setup
        \/ setup # "stored" /\ setup' = "none" /\ UNCHANGED package
-    /\ UNCHANGED <<space, book, script, step, left>>
+    /\ UNCHANGED <<space, book, usb, script, step, left>>
 
 Script ==
     \/ Checked \/ Finished \/ Verify \/ Space \/ Clear \/ CopyFails \/ Copied
@@ -317,7 +327,7 @@ Script ==
 
 Next ==
     \/ Script \/ PowerLoss \/ Damage \/ Tap \/ TapUninstall \/ Close \/ TakeKey \/ CopyPackage
-    \/ CopyBook \/ ChangeDrive \/ \E item \in {"drive", "home"}: Stuck(item)
+    \/ CopyBook \/ SwitchUsb \/ ChangeDrive \/ \E item \in {"drive", "home"}: Stuck(item)
 
 Spec ==
     /\ Init /\ [][Next]_vars
@@ -359,6 +369,9 @@ KeepsKey == [][setup = "stored" /\ left # {"home"} => setup' = "stored"]_vars
 KeepsSetup ==
     [][setup = "there" /\ step \notin {"off", "remove"} => setup' \in {"there", "stored"}]_vars
 StoresKey == [][setup # "stored" /\ setup' = "stored" => step = "shown"]_vars
+
+\* Installing and updating leave USB-C headphones as the owner has set them.
+KeepsUsb == [][usb' # usb => step = "off" \/ (step = "remove" /\ ~usb')]_vars
 
 \* While a key is missing there is a file to fill in.
 CanFill == step \in {"open", "shown"} => setup # "none"
