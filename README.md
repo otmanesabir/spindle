@@ -20,8 +20,8 @@ confirmed there yet. [What has been tested](docs/testing.md)
 | Paperwhite | |
 | --- | --- |
 | 11th generation (2021), also Signature Edition | Tried on one, with firmware 5.19.2 |
-| 10th generation (2018) | Installs, but nobody has tried it yet |
-| 12th generation (2024), also Signature Edition | Installs, but nobody has tried it yet |
+| 10th generation (2018) | Not tried yet |
+| 12th generation (2024), also Signature Edition | Not tried yet |
 | 7th generation (2015) and older | Not possible: no Bluetooth |
 
 ## Install

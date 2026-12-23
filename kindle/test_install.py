@@ -938,6 +938,8 @@ def both_sign_ins_listen_the_same_way(computer):
 
 
 def main():
+    # A shell that starts this in the background has Control-C ignored, also for the installer.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     scenarios = [
         value for value in list(globals().values())
         if getattr(value, "__code__", None) and value.__code__.co_varnames[:1] == ("computer",)

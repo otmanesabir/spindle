@@ -36,7 +36,7 @@ It prints one line of JSON. Pass on `say` in your own words and act on `next`:
 | `connect one` | They leave only one Kindle connected. |
 | `allow access` | On a Mac, they allow Removable Volumes for the program you run in, under System Settings, Privacy & Security, Files and Folders. On Linux, they open the Kindle in the file manager. |
 | `stop` | Spindle does not support this model. Stop. |
-| `jailbreak` | No sign of a jailbreak. Ask. If it has none, give them https://kindlemodding.org/jailbreaking/SpiderCat/ and stop. Do not explain the steps. |
+| `jailbreak` | No sign of a jailbreak. Ask. If it has none, give them https://kindlemodding.org/jailbreaking/ and stop. Do not explain the steps. |
 | `free space` | `missing_mb` are missing. They choose what to delete. |
 | `install`, `sign in` | Go to step 2. |
 | `open` | Go to step 3. |

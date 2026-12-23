@@ -14,8 +14,9 @@ One Paperwhite 11 with firmware 5.19.2, and an older version of Spindle:
 Not confirmed yet: music through any headphones, the library, reading while music plays, sleep,
 battery life, and the installer as it is now.
 
-Nothing has run on a Paperwhite 10 or 12. Their screen size and, for the 12, its newer sound program are
-covered by the tests below. Everything else about them comes from what others have published.
+Nothing has run on a Paperwhite 10 or 12. The tests below cover their screen sizes, and that Spindle
+picks the newer sound program of the 12. Whether that program accepts Spindle's settings is not known.
+Spotify's player starts on an emulated processor like that of the 10, but has not played there.
 
 ## On a computer
 

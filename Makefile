@@ -7,7 +7,7 @@ export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
 .PHONY: sizes verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
 
-verify: lint unit models bridge bridge-arm kindle kindle-arm installer
+verify: lint unit models bridge bridge-arm kindle sizes kindle-arm installer
 
 lint:
 	cargo fmt --check
