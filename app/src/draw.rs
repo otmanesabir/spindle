@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 pub const BLACK: u8 = 0;
-pub const GREY: u8 = 0x55;
+pub const GREY: u8 = 0x33;
 pub const LIGHT: u8 = 0xAA;
 pub const WHITE: u8 = 0xFF;
 
