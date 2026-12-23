@@ -1,0 +1,2 @@
+# There is nothing to run, so looking without the lock changes nothing.
+/\ owner = "nobody"  ==>  /\ TRUE

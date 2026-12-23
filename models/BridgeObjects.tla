@@ -2,7 +2,8 @@
 (* Who may still be called, and what is still kept, when Soloist ends its sound (bridge/src/lib.rs). *)
 (* Calls into the library and callbacks out of it never overlap, because both need the main loop's   *)
 (* lock. A callback may itself call the library, which is why taking an event and finishing it are   *)
-(* separate steps. The thread that receives from the app does not wait for the lock.                  *)
+(* separate steps. The thread that receives from the app does not wait for the lock. An event may run  *)
+(* in the main loop's thread or in a caller that waits, which is all the same here: see BridgeLoop.   *)
 EXTENDS Naturals, Sequences
 
 Ops == {"stream op", "context op"}

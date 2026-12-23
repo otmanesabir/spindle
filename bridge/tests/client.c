@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <malloc.h>
 #include <math.h>
+#include <pthread.h>
 #include <pulse/pulseaudio.h>
 #include <signal.h>
 #include <stdio.h>
@@ -506,6 +507,70 @@ static long wakeups(void) {
     return total;
 }
 
+/* Whoever waits for an answer gets it without waking the bridge. Others are still answered in order. */
+static void asking(void) {
+    begin(44100);
+    drop(p_pa_stream_cork(stream, 1, stream_done, owner));
+    pass(100);
+    long before = wakeups();
+    for (int i = 0; i < 300; i++) {
+        int done = owner->done;
+        pa_operation *later = p_pa_stream_update_timing_info(stream, stream_done, owner);
+        pa_operation *update = p_pa_context_subscribe(context, PA_SUBSCRIPTION_MASK_ALL, context_done, owner);
+        CHECK(owner->done == done && p_pa_operation_get_state(update) == PA_OPERATION_RUNNING);
+        while (p_pa_operation_get_state(update) == PA_OPERATION_RUNNING) wait();
+        CHECK(owner->done == done + 2 && p_pa_operation_get_state(later) == PA_OPERATION_DONE);
+        p_pa_operation_unref(later);
+        p_pa_operation_unref(update);
+        pass(2);
+    }
+    long asked = wakeups() - before;
+    before = wakeups();
+    for (int i = 0; i < 100; i++) {
+        int done = owner->done;
+        drop(p_pa_stream_update_timing_info(stream, stream_done, owner));
+        EVENTUALLY(owner->done == done + 1);
+    }
+    fprintf(stderr, "bridge wakeups: %ld for 300 answers that were waited for, %ld for 100 others\n", asked, wakeups() - before);
+    CHECK(asked < 30);
+    p_pa_context_disconnect(context);
+    p_pa_stream_unref(stream);
+    end();
+}
+
+static volatile int inside, finished;
+static void slowly(pa_context *c, int ok, void *d) {
+    (void)c; (void)ok;
+    living(d);
+    inside = 1;
+    usleep(100000);
+    finished = 1;
+}
+static void *waits(void *data) {
+    (void)data;
+    lock();
+    drop(p_pa_context_subscribe(context, PA_SUBSCRIPTION_MASK_ALL, slowly, owner));
+    wait();
+    unlock();
+    return NULL;
+}
+
+/* Once the main loop has stopped, no callback is still running, whoever runs it. */
+static void stops_while_waiting(void) {
+    begin(44100);
+    unlock();
+    pthread_t other;
+    CHECK(pthread_create(&other, NULL, waits, NULL) == 0);
+    while (!inside) usleep(1000);
+    p_pa_threaded_mainloop_stop(loop);
+    CHECK(finished);
+    CHECK(pthread_join(other, NULL) == 0);
+    lock();
+    p_pa_context_disconnect(context);
+    p_pa_stream_unref(stream);
+    end();
+}
+
 static void resting(void) {
     begin(44100 * FRAME / 2);
     long before = 0, playing, paused;
@@ -538,6 +603,7 @@ int main(int argc, char **argv) {
     SCENARIO(tone) SCENARIO(refused_write) SCENARIO(context_ends) SCENARIO(stream_ends) SCENARIO(unref_ends)
     SCENARIO(loop_stops) SCENARIO(runs_out_while_paused) SCENARIO(pauses_and_flushes) SCENARIO(app_dies)
     SCENARIO(app_hangs) SCENARIO(too_much) SCENARIO(churn) SCENARIO(resting)
+    SCENARIO(asking) SCENARIO(stops_while_waiting)
     CHECK(!"a known scenario");
     return 0;
 }

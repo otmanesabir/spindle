@@ -1,10 +1,12 @@
 use std::ptr;
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard};
 
 struct Held {
     owner: Option<usize>,
     depth: usize,
     signals: u64,
+    /// Threads that wait for the lock.
+    wanting: usize,
 }
 
 /// Tells threads apart. Unlike `thread::current` it allocates nothing in the caller's threads.
@@ -23,52 +25,80 @@ pub struct LoopLock {
 impl LoopLock {
     pub fn new() -> Self {
         Self {
-            held: Mutex::new(Held { owner: None, depth: 0, signals: 0 }),
+            held: Mutex::new(Held { owner: None, depth: 0, signals: 0, wanting: 0 }),
             released: Condvar::new(),
             signalled: Condvar::new(),
         }
     }
 
     pub fn lock(&self) {
-        let me = me();
-        let mut held = self.held.lock().unwrap();
-        while held.owner.is_some_and(|owner| owner != me) {
-            held = self.released.wait(held).unwrap();
-        }
-        held.owner = Some(me);
+        let mut held = self.take(self.held.lock().unwrap());
         held.depth += 1;
     }
 
-    pub fn unlock(&self) {
+    fn take<'a>(&self, mut held: MutexGuard<'a, Held>) -> MutexGuard<'a, Held> {
+        let me = me();
+        held.wanting += 1;
+        while held.owner.is_some_and(|owner| owner != me) {
+            held = self.released.wait(held).unwrap();
+        }
+        held.wanting -= 1;
+        held.owner = Some(me);
+        held
+    }
+
+    pub fn is_mine(&self) -> bool {
+        self.held.lock().unwrap().owner == Some(me())
+    }
+
+    /// Returns whether others can take the lock now.
+    pub fn unlock(&self) -> bool {
         let mut held = self.held.lock().unwrap();
         if held.owner != Some(me()) {
-            return;
+            return false;
         }
         held.depth -= 1;
         if held.depth == 0 {
             held.owner = None;
             self.released.notify_one();
         }
+        held.depth == 0
     }
 
-    pub fn wait(&self) {
-        let me = me();
+    /// How many signals there were, for the thread that holds the lock.
+    pub fn signals(&self) -> Option<u64> {
+        let held = self.held.lock().unwrap();
+        (held.owner == Some(me())).then_some(held.signals)
+    }
+
+    /// Waits for a signal that was not `seen` yet.
+    pub fn wait(&self, seen: u64) {
         let mut held = self.held.lock().unwrap();
-        if held.owner != Some(me) {
+        if held.owner != Some(me()) {
             return;
         }
         let depth = std::mem::take(&mut held.depth);
         held.owner = None;
         self.released.notify_one();
-        let seen = held.signals;
         while held.signals == seen {
             held = self.signalled.wait(held).unwrap();
         }
-        while held.owner.is_some() {
-            held = self.released.wait(held).unwrap();
+        self.take(held).depth = depth;
+    }
+
+    /// Gives the lock to whoever is waiting for it, and takes it back afterwards.
+    pub fn let_others_in(&self) {
+        let mut held = self.held.lock().unwrap();
+        if held.owner != Some(me()) || held.wanting == 0 {
+            return;
         }
-        held.owner = Some(me);
-        held.depth = depth;
+        let depth = std::mem::take(&mut held.depth);
+        held.owner = None;
+        self.released.notify_one();
+        held.wanting += 1;
+        held = self.released.wait(held).unwrap();
+        held.wanting -= 1;
+        self.take(held).depth = depth;
     }
 
     pub fn signal(&self) {
@@ -86,6 +116,30 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn others_get_in_before_the_lock_is_taken_back() {
+        let lock = Arc::new(LoopLock::new());
+        lock.lock();
+        lock.let_others_in();
+        let entered = Arc::new(AtomicBool::new(false));
+        let other = {
+            let (lock, entered) = (lock.clone(), entered.clone());
+            thread::spawn(move || {
+                lock.lock();
+                entered.store(true, Ordering::SeqCst);
+                lock.unlock();
+            })
+        };
+        while lock.held.lock().unwrap().wanting == 0 {
+            thread::yield_now();
+        }
+        assert!(!entered.load(Ordering::SeqCst));
+        lock.let_others_in();
+        assert!(entered.load(Ordering::SeqCst) && lock.is_mine());
+        assert!(lock.unlock(), "held once, as before");
+        other.join().unwrap();
+    }
+
+    #[test]
     fn wait_releases_every_level_and_restores_it() {
         let lock = Arc::new(LoopLock::new());
         let entered = Arc::new(AtomicBool::new(false));
@@ -100,7 +154,7 @@ mod tests {
                 lock.unlock();
             })
         };
-        lock.wait();
+        lock.wait(lock.signals().unwrap());
         assert!(entered.load(Ordering::SeqCst));
         other.join().unwrap();
 

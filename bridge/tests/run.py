@@ -99,6 +99,7 @@ SCENARIOS = {
     "tone": App, "refused_write": App, "context_ends": App, "stream_ends": App, "unref_ends": App,
     "loop_stops": App, "runs_out_while_paused": Late, "pauses_and_flushes": Careful, "app_dies": Dying,
     "app_hangs": Hanging, "too_much": App, "churn": App, "resting": Paced,
+    "asking": App, "stops_while_waiting": App,
 }
 
 def run(command, name):

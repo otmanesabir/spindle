@@ -57,7 +57,28 @@ pub struct MainLoop {
 impl MainLoop {
     fn post(&self, event: Event) {
         self.events.lock().unwrap().push_back(event);
-        self.wake.notify_one();
+        // Whoever holds the lock runs the event while waiting, or wakes the loop when letting go.
+        if !self.lock.is_mine() {
+            self.wake.notify_one();
+        }
+    }
+
+    fn unlock(&self) {
+        if self.lock.unlock() && !self.events.lock().unwrap().is_empty() {
+            self.wake.notify_one();
+        }
+    }
+
+    /// Callbacks may run as soon as the caller waits, so it runs them itself. Handing them to the
+    /// loop would wake both threads for every answer.
+    fn wait(&self) {
+        let Some(seen) = self.lock.signals() else { return };
+        while self.lock.signals() == Some(seen) {
+            if self.stopping.load(SeqCst) || !self.run_next() {
+                return self.lock.wait(seen);
+            }
+            self.lock.let_others_in();
+        }
     }
 
     /// Forgets everything that was still to happen to a context, or to one of its streams.
@@ -77,16 +98,20 @@ impl MainLoop {
     fn run(&self) {
         while self.wait_for_event() {
             self.lock.lock();
-            // Only taken with the lock held, so whoever holds it can still cancel.
-            let event = self.events.lock().unwrap().pop_front();
-            if let Some(event) = event {
-                (event.work)();
-                if let Some(operation) = event.operation {
-                    operation.0.store(OPERATION_DONE, SeqCst);
-                }
-            }
+            self.run_next();
             self.lock.unlock();
         }
+    }
+
+    /// Only called with the lock held, so whoever holds it can still cancel.
+    fn run_next(&self) -> bool {
+        let event = self.events.lock().unwrap().pop_front();
+        let Some(event) = event else { return false };
+        (event.work)();
+        if let Some(operation) = event.operation {
+            operation.0.store(OPERATION_DONE, SeqCst);
+        }
+        true
     }
 
     fn wait_for_event(&self) -> bool {
@@ -401,6 +426,9 @@ pub unsafe extern "C" fn pa_threaded_mainloop_stop(main: *const MainLoop) {
     if let Some(handle) = handle {
         let _ = handle.join();
     }
+    // A caller that waits may still be in a callback.
+    main.lock.lock();
+    main.lock.unlock();
 }
 
 #[unsafe(no_mangle)]
@@ -410,12 +438,12 @@ pub unsafe extern "C" fn pa_threaded_mainloop_lock(main: *const MainLoop) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_threaded_mainloop_unlock(main: *const MainLoop) {
-    unsafe { &*main }.lock.unlock();
+    unsafe { &*main }.unlock();
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_threaded_mainloop_wait(main: *const MainLoop) {
-    unsafe { &*main }.lock.wait();
+    unsafe { &*main }.wait();
 }
 
 #[unsafe(no_mangle)]
