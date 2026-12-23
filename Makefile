@@ -58,8 +58,10 @@ kindle-arm:
 	@chmod +x target/check/spindle-arm
 	python3 app/tests/kindle/run.py target/check/spindle-arm
 
+# The program must not tell in which folder it was built.
+PLAIN := --config 'target.armv7-unknown-linux-musleabihf.rustflags=["--remap-path-prefix=$(HOME)=/build"]'
 package:
-	cargo build -q --release -p spindle --target armv7-unknown-linux-musleabihf
+	cargo build -q --release -p spindle --target armv7-unknown-linux-musleabihf $(PLAIN)
 	cargo build -q --release -p spindle-bridge --target armv7-unknown-linux-gnueabihf
 	python3 kindle/package.py target/armv7-unknown-linux-musleabihf/release/spindle target/armv7-unknown-linux-gnueabihf/release/libpulse.so target/spindle-kindle
 

@@ -10,6 +10,7 @@ import pathlib
 import re
 import shutil
 import sys
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPOSITORY = "https://github.com/otmanesabir/spindle"
@@ -27,6 +28,10 @@ def main():
         if installer.count(line) != 1:
             sys.exit(f"install.pl no longer has the line {line}")
         installer = installer.replace(line, value)
+    with zipfile.ZipFile(package) as files:
+        for name in files.namelist():
+            if str(pathlib.Path.home()).encode() in files.read(name):
+                sys.exit(f"{name} names a folder of this computer")
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     shutil.copyfile(package, folder / package.name)
