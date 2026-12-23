@@ -49,7 +49,8 @@ can guide you with [this skill](skills/install-spindle/SKILL.md).
 
 Experimental, and off unless you turn it on in the installer. It needs a Paperwhite 11 with
 firmware 5.19.2, and loads a small add-on into the Kindle's kernel while headphones are connected.
-Only Apple's EarPods have been tried, with a short tone from a test program. [How it works](docs/how-it-works.md#usb-c-headphones)
+Only Apple's EarPods have been tried. The buttons on their cord should work, but nobody has pressed them
+on a Kindle yet. [How it works](docs/how-it-works.md#usb-c-headphones)
 
 ## Performance
 

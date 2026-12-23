@@ -42,6 +42,8 @@ PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
 # The Kindle has about 90 MB left for everything that is not its own. The emulator adds about 25 MB.
 MOST_MEMORY = 65 if PROGRAM.read_bytes()[:2] == b"#!" else 40
+# How the kernel gives a time to a program, which is part of every press of a button.
+LONG = "i" if PROGRAM.read_bytes()[:2] == b"#!" else "q"
 SCRIPT, CODE = "Sign in to Spotify.command", "sign-in-code.txt"
 PAIR, VERIFIER = "sign-in.txt", "v" * 43
 REDIRECT = "http://127.0.0.1:8898/callback"
@@ -105,7 +107,7 @@ class Spotify(http.server.BaseHTTPRequestHandler):
                 {"item": {
                     "uri": f"spotify:track:{i}", "name": f"Song {i}", "duration_ms": 200000,
                     "artists": [{"name": "Marlow"}],
-                }} for i in range(9)
+                }} for i in range(kindle.songs)
             ]})
         if path.path == "/v1/me/player/devices":
             return self.reply(200, {"devices": kindle.devices})
@@ -149,7 +151,7 @@ class Kindle:
         self.requests, self.devices, self.api_status = [], [], 200
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process, self.memory = b"", None, None, 0
-        self.port = None
+        self.port, self.songs = None, 9
         self.code, self.client, self.library_delay = "good-code", "client-1", 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -422,6 +424,38 @@ def library_to_music(kindle):
     assert body["offset"]["uri"].startswith("spotify:track:"), body
 
 
+def the_library_opens_where_it_was_left(kindle):
+    kindle.songs = 40
+    kindle.start()
+    asked = lambda what: sum(what in r[2] for r in kindle.requests)
+    wait(lambda: asked("/me/playlists"), "library request")
+    loads_a_song(kindle)
+    kindle.tap(LIBRARY)
+    kindle.tap((600, 480))
+    wait(lambda: asked("/v1/playlists/"), "track request")
+    heading, back = (88, 180, 700, 140), (100, 84)
+    songs = lambda: kindle.picture(88, 380, 700, 960)
+    still = lambda: steady(kindle.picture, 0.5)
+    wait(still, "the songs")
+    first, name = songs(), kindle.picture(*heading)
+    kindle.tap((820, 1426))
+    wait(lambda: songs() != first, "the second page")
+    wait(still, "a still screen")
+    second = songs()
+    kindle.screenshot("live-second-page")
+    kindle.tap((300, 1560))
+    wait(lambda: kindle.picture(*heading) != name, "the song that plays")
+    kindle.tap(back)
+    wait(lambda: songs() == second, "the same songs again")
+    kindle.tap(back)
+    wait(lambda: kindle.picture(*heading) != name, "the playlists")
+    kindle.tap((600, 480))
+    wait(lambda: songs() == second, "the same songs from the list")
+    assert asked("/v1/playlists/") == 1, "the songs were loaded again"
+    kindle.tap((400, 1426))
+    wait(lambda: songs() == first, "the first page")
+
+
 def buttons_reach_the_player(kindle):
     playing(kindle)
     kindle.tap(NEXT)
@@ -505,7 +539,7 @@ def usb_headphones(kindle):
 def with_port(kindle, **options):
     """A Kindle whose owner has turned USB-C headphones on, with nothing connected."""
     kindle.set("audioOutputConnected", "0")
-    kindle.port = Port(kindle, **options)
+    kindle.port = Port(kindle, long=LONG, **options)
     return kindle.port
 
 
@@ -555,6 +589,51 @@ def usb_c_headphones_play(kindle):
     wait(lambda: kindle.sound() > before + 50_000, "sound after a pause")
     kindle.stop()
     assert port.usual() and not port.wrong and not (kindle.home / "changes").exists(), port.wrong
+
+
+def buttons_on_the_headphones(kindle):
+    PLAY_PAUSE, UP, DOWN = 164, 115, 114
+    port = on_the_port(kindle)
+    count = lambda: len(kindle.commands())
+    last = lambda: json.loads(kindle.lines("commands")[-1])
+    port.button(PLAY_PAUSE, 1)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    silent(kindle)
+    paused = count()
+    port.button(PLAY_PAUSE, 2, 2, 0)
+    assert steady(count), "holding the button did more"
+    assert count() == paused, "letting go did something"
+    port.button(PLAY_PAUSE, 1, 0)
+    wait(lambda: kindle.commands()[-1] == "play", "play")
+    for code, volume in ((UP, 35), (UP, 40), (DOWN, 35)):
+        port.button(code, 1, 0)
+        wait(lambda: last().get("volume") == volume, f"volume {volume}")
+    kindle.screenshot("live-cord")
+
+    kindle.tap(CLOSE)
+    wait(lambda: set(kindle.picture()) == {0}, "the window to go away")
+    port.button(UP, 1, 0)
+    wait(lambda: last().get("volume") == 40, "louder while reading")
+    port.button(PLAY_PAUSE, 1, 0)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause while reading")
+    port.button(PLAY_PAUSE, 1, 0)
+    wait(lambda: kindle.commands()[-1] == "play", "play while reading")
+    assert set(kindle.picture()) == {0}, "a button brought the window back"
+
+    port.plug = None
+    wait(lambda: kindle.commands()[-1] == "pause", "pause after pulling out")
+    looks(port)
+    port.plug = "headphones"
+    appear(port)
+    time.sleep(1.5)
+    before = kindle.sound()
+    port.button(PLAY_PAUSE, 1, 0)
+    wait(lambda: kindle.sound() > before + 50_000, "sound from headphones plugged in again")
+    log = (kindle.home / "log.txt").read_text()
+    port.button(0x9A, 1, 0)
+    wait(lambda: "button 154 is not known" in (kindle.home / "log.txt").read_text(), "a note")
+    assert log.count("USB-C: buttons") == 2, log
+    assert not port.others_read(), "another input is open"
 
 
 def usb_c_headphones_are_pulled_out(kindle):

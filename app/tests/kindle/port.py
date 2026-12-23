@@ -5,8 +5,10 @@ a "silent" thing that takes power but is no sound card, a "charger", a "computer
 is a computer that lets itself be supplied for as long as the Kindle offers to.
 """
 
+import os
 import pathlib
 import shutil
+import struct
 import threading
 import time
 
@@ -26,7 +28,8 @@ def write(path, text):
 
 
 class Port:
-    def __init__(self, kindle, turned_on=True, kernel=KERNEL):
+    def __init__(self, kindle, turned_on=True, kernel=KERNEL, long="q"):
+        self.long, self.buttons, self.times = long, None, 0
         self.root, self.plug, self.online = kindle.root / "system", None, False
         self.loads, self.wrong, self.powers = 0, [], True
         self.driver = self.root / "sys/bus/i2c/drivers/max20342/0-0035"
@@ -40,6 +43,10 @@ class Port:
             (self.root / "proc/sys/kernel" / name).write_text(text + "\n")
         for name, value in REGISTERS.items():
             self.register(name, value)
+        self.inputs, self.nodes = self.root / "sys/class/input", self.root / "dev/input"
+        self.inputs.mkdir(parents=True)
+        self.nodes.mkdir()
+        self.add_input("platform/power.usb/input/input0/event0")
         self.modules.write_text("wlan_drv 1 0 - Live\n")
         self.cards.write_text(NO_CARDS)
         for name, text in {"usb_swc": "0b11", "low_power": "1", "online": "0"}.items():
@@ -108,6 +115,45 @@ class Port:
         heard = turned and loaded and joined and power and self.plug == "headphones"
         if heard != (self.cards.read_text() == CARD):
             write(self.cards, CARD if heard else NO_CARDS)
+            self.unplug_buttons()
+            if heard:
+                time.sleep(0.1)
+                self.times += 1
+                number = 1 + self.times
+                self.buttons = os.open(self.add_input(
+                    f"platform/11211000.usb/11210000.xhci/usb1/1-1/1-1:1.3/0003/input/"
+                    f"input{number}/event{number}"), os.O_RDWR)
+
+    def add_input(self, place):
+        """Returns the file a program reads what is pressed from."""
+        device = self.root / "sys/devices" / place
+        device.mkdir(parents=True)
+        node = self.nodes / device.name
+        os.mkfifo(node)
+        (self.inputs / device.name).symlink_to(device)
+        return node
+
+    def unplug_buttons(self):
+        if self.buttons is not None:
+            os.close(self.buttons)
+            self.buttons = None
+            for node in self.nodes.glob("event[1-9]*"):
+                (self.inputs / node.name).unlink()
+                node.unlink()
+
+    def button(self, code, *values):
+        """1 is pressed, 2 is still held and 0 is let go. The kernel ends each with an empty event."""
+        event = struct.Struct(f"={self.long}{self.long}HHi")
+        for value in values:
+            os.write(self.buttons, event.pack(9, 9, 1, code, value) + event.pack(9, 9, 0, 0, 0))
+
+    def others_read(self):
+        """Whether anything has the input that is not on USB open."""
+        try:
+            os.close(os.open(self.nodes / "event0", os.O_WRONLY | os.O_NONBLOCK))
+            return True
+        except OSError:
+            return False
 
     def usual(self):
         """Whether nothing Spindle changes is left."""

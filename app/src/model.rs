@@ -1,6 +1,7 @@
 //! What Spindle knows right now. The screen is always drawn from this alone.
 
 use crate::jpeg::Image;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -113,6 +114,53 @@ pub enum View {
     Notice(Notice),
 }
 
+/// Where the owner was in the library, for as long as Spindle is open.
+#[derive(Clone, Default)]
+pub struct Places {
+    shelf: Shelf,
+    shelves: [usize; 3],
+    /// The playlist or album that is open.
+    collection: Option<Collection>,
+    /// By address. Those on their first page are left out.
+    collections: HashMap<String, usize>,
+}
+
+impl Places {
+    pub fn remember(&mut self, view: &View) {
+        match view {
+            View::Library { shelf, page } => {
+                (self.shelf, self.collection) = (*shelf, None);
+                self.shelves[*shelf as usize] = *page;
+            }
+            View::Tracks { collection, page } => {
+                self.collection = Some(collection.clone());
+                match page {
+                    0 => self.collections.remove(&collection.uri),
+                    _ => self.collections.insert(collection.uri.clone(), *page),
+                };
+            }
+            View::Playing | View::Notice(_) => {}
+        }
+    }
+
+    pub fn shelf(&self, shelf: Shelf) -> View {
+        View::Library { shelf, page: self.shelves[shelf as usize] }
+    }
+
+    pub fn last_shelf(&self) -> View {
+        self.shelf(self.shelf)
+    }
+
+    pub fn tracks(&self, collection: &Collection) -> View {
+        let page = self.collections.get(&collection.uri).copied().unwrap_or(0);
+        View::Tracks { collection: collection.clone(), page }
+    }
+
+    pub fn last(&self) -> View {
+        self.collection.as_ref().map_or_else(|| self.last_shelf(), |open| self.tracks(open))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     PlayPause,
@@ -134,6 +182,7 @@ pub enum Action {
 #[derive(Clone)]
 pub struct Model {
     pub view: View,
+    pub places: Places,
     pub player: Player,
     pub shelf: Load<Vec<Collection>>,
     pub tracks: Load<Vec<Track>>,

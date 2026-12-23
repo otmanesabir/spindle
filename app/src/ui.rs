@@ -154,11 +154,10 @@ impl Page<'_> {
     }
 
     fn playing(&mut self, model: &Model, now: Instant) {
-        let library = View::Library { shelf: Shelf::Playlists, page: 0 };
         self.chevron(MARGIN + 14, 84, -1, BLACK);
         let label = if model.signed_out { "Sign in" } else { "Library" };
         self.text(Face::Bold, 38, MARGIN + 48, 97, 400, BLACK, label);
-        self.tap(rect(0, 0, 420, 150), Action::Show(library));
+        self.tap(rect(0, 0, 420, 150), Action::Show(model.places.last()));
         self.close_button();
         self.status(model);
 
@@ -210,8 +209,7 @@ impl Page<'_> {
         self.centred(Face::Title, 64, middle, BLACK, "Nothing playing");
         let hint = model.message.as_deref().unwrap_or("Pick something from your library.");
         self.centred(Face::Text, 42, middle + 76, GREY, hint);
-        let library = View::Library { shelf: Shelf::Playlists, page: 0 };
-        self.wide_button("Open library", middle + 170, Action::Show(library));
+        self.wide_button("Open library", middle + 170, Action::Show(model.places.last()));
     }
 
     fn centred(&mut self, face: Face, size: i32, y: i32, shade: u8, text: &str) {
@@ -337,10 +335,8 @@ impl Page<'_> {
             if each == shelf {
                 self.fill(rect(x, 384, width, 6), BLACK);
             }
-            self.tap(
-                rect(x - 30, 300, width + 60, TOUCH),
-                Action::Show(View::Library { shelf: each, page: 0 }),
-            );
+            let area = rect(x - 30, 300, width + 60, TOUCH);
+            self.tap(area, Action::Show(model.places.shelf(each)));
             x += width + 64;
         }
         let empty = "Nothing here yet.";
@@ -349,25 +345,23 @@ impl Page<'_> {
             return;
         };
         let top = 424;
-        let (range, pages) = self.pages(items.len(), top, number);
+        let (range, number, pages) = self.pages(items.len(), top, number);
         for (row, item) in items[range].iter().enumerate() {
             let y = top + row as i32 * ROW;
             let width = self.width - 2 * MARGIN - 50;
             self.text(Face::Title, 48, MARGIN, y + 62, width, BLACK, &item.title);
             self.text(Face::Text, 34, MARGIN, y + 106, width, GREY, &item.detail);
             self.chevron(self.width - MARGIN - 13, y + 67, 1, LIGHT);
-            let view = View::Tracks { collection: item.clone(), page: 0 };
-            self.tap(rect(0, y, self.width, ROW), Action::Show(view));
+            self.tap(rect(0, y, self.width, ROW), Action::Show(model.places.tracks(item)));
         }
         self.pager(number, pages, |page| View::Library { shelf, page });
         self.now_playing(model);
     }
 
     fn tracks(&mut self, model: &Model, collection: &Collection, number: usize) {
-        let library = View::Library { shelf: Shelf::Playlists, page: 0 };
         self.chevron(MARGIN + 14, 84, -1, BLACK);
         self.text(Face::Bold, 38, MARGIN + 48, 97, 400, BLACK, "Library");
-        self.tap(rect(0, 0, 420, 150), Action::Show(library));
+        self.tap(rect(0, 0, 420, 150), Action::Show(model.places.last_shelf()));
         self.close_button();
         self.status(model);
 
@@ -388,7 +382,7 @@ impl Page<'_> {
             return;
         };
         let top = 370;
-        let (range, pages) = self.pages(items.len(), top, number);
+        let (range, number, pages) = self.pages(items.len(), top, number);
         let first = range.start;
         let current = model.player.track.as_ref().map(|track| track.uri.as_str());
         for (row, track) in items[range].iter().enumerate() {
@@ -434,10 +428,18 @@ impl Page<'_> {
         self.height - 300
     }
 
-    fn pages(&self, items: usize, top: i32, number: usize) -> (std::ops::Range<usize>, usize) {
+    /// What to show, and on which page of how many. A list can have become shorter meanwhile.
+    fn pages(
+        &self,
+        items: usize,
+        top: i32,
+        number: usize,
+    ) -> (std::ops::Range<usize>, usize, usize) {
         let rows = ((self.list_bottom() - top) / ROW).max(1) as usize;
-        let start = (number * rows).min(items);
-        (start..(start + rows).min(items), items.div_ceil(rows))
+        let pages = items.div_ceil(rows);
+        let number = number.min(pages.saturating_sub(1));
+        let start = number * rows;
+        (start..(start + rows).min(items), number, pages)
     }
 
     fn pager(&mut self, number: usize, pages: usize, view: impl Fn(usize) -> View) {
@@ -610,6 +612,7 @@ mod tests {
             online: true,
             signed_out: false,
             message: None,
+            places: Places::default(),
         }
     }
 
@@ -703,8 +706,47 @@ mod tests {
     }
 
     #[test]
-    fn a_page_past_the_end_is_empty_not_a_crash() {
-        show("past-end", &model(View::Tracks { collection: collection(), page: 99 }));
+    fn a_page_past_the_end_is_the_last_one() {
+        let tracks = |page| View::Tracks { collection: collection(), page };
+        let screen = show("past-end", &model(tracks(99)));
+        let pages: Vec<_> = (0..99)
+            .take_while(|page| {
+                let next = Action::Show(tracks(page + 1));
+                show("tracks", &model(tracks(*page))).targets.iter().any(|t| t.action == next)
+            })
+            .collect();
+        let last = show("last", &model(tracks(pages.len())));
+        assert!(pages.len() > 1 && screen.canvas.pixels == last.canvas.pixels);
+        let back = Action::Show(tracks(pages.len() - 1));
+        assert!(screen.targets.iter().any(|target| target.action == back));
+        let mut empty = model(tracks(99));
+        empty.tracks = Load::Ready(vec![track(0, "One", "Two")]);
+        show("shorter", &empty);
+    }
+
+    #[test]
+    fn the_way_back_leads_to_where_the_owner_was() {
+        let shelf = |shelf, page| View::Library { shelf, page };
+        let mut model = model(shelf(Shelf::Albums, 1));
+        model.places.remember(&shelf(Shelf::Playlists, 1));
+        model.places.remember(&model.view);
+        let offers = |model: &Model, x, y, view: View| {
+            let screen = show("way-back", model);
+            let action = screen.hit(x, y).map(|target| target.action.clone());
+            assert_eq!(action, Some(Action::Show(view)));
+        };
+        offers(&model, 200, 360, shelf(Shelf::Playlists, 1));
+        let Load::Ready(items) = &model.shelf else { panic!() };
+        let tracks = View::Tracks { collection: items[0].clone(), page: 2 };
+        model.view = tracks.clone();
+        model.places.remember(&model.view);
+        offers(&model, 100, 80, shelf(Shelf::Albums, 1));
+        model.view = View::Playing;
+        offers(&model, 100, 80, tracks.clone());
+        model.player.track = None;
+        offers(&model, 618, SIZE.1 / 2 + 220, tracks.clone());
+        model.view = shelf(Shelf::Playlists, 0);
+        offers(&model, 500, 480, tracks);
     }
 
     #[test]

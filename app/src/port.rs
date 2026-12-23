@@ -322,7 +322,7 @@ fn supplied() -> bool {
 // ------------------------------------------------------------------ the port itself
 
 /// Where a file of the system is. Tests have their own.
-fn place(path: &str) -> PathBuf {
+pub fn place(path: &str) -> PathBuf {
     #[cfg(debug_assertions)]
     if let Some(root) = std::env::var_os("SPINDLE_TEST_ROOT") {
         return Path::new(&root).join(path.trim_start_matches('/'));

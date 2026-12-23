@@ -2,6 +2,7 @@
 
 use crate::app::{App, Effect, Event, Setup};
 use crate::audio::{self, Output};
+use crate::buttons;
 use crate::draw::{self, BLACK, Canvas, Fonts, Rect};
 use crate::engine::{self, DEVICE_NAME, Engine, Paths};
 use crate::http::{self, Method, Request};
@@ -531,6 +532,9 @@ fn watch_port(shared: &Shared, asks: &Receiver<Ask>) {
             shared.send(match trouble {
                 Some(trouble) => Event::Headphones(trouble),
                 None => {
+                    if port::card().is_some() {
+                        listen_to_buttons(shared.events.clone());
+                    }
                     let output = kindle::output().unwrap_or(kindle::Output::Nothing);
                     if output == kindle::Output::Bluetooth {
                         shared.ask_port(Ask::Taken);
@@ -541,6 +545,13 @@ fn watch_port(shared: &Shared, asks: &Receiver<Ask>) {
         },
     };
     port.watch(asks);
+}
+
+fn listen_to_buttons(events: Sender<Message>) {
+    let press = move |button| {
+        let _ = events.send(Message::App(Event::Button(button)));
+    };
+    let _ = thread::Builder::new().name("buttons".into()).spawn(|| buttons::watch(press));
 }
 
 fn listen(shared: &Shared) {

@@ -42,7 +42,10 @@ sleeps, or Spindle ends or crashes. Then it looks for headphones again. Headphon
 are not tried again until you press play or wake the Kindle.
 
 If you swap headphones for a computer within a second, you may have to plug the computer in again.
-Headphones that take no power from the Kindle cannot work. The buttons on the cord do nothing yet.
+Headphones that take no power from the Kindle cannot work.
+
+The buttons on the cord play, pause and change the volume, also while you read. Spindle reads them from
+the kernel, and nothing else on the Kindle gets them meanwhile.
 
 ## Where things are
 

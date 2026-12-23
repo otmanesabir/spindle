@@ -17,6 +17,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = "bridge/src/lib.rs"
 # file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
+    ("app/src/ui.rs", "number.min(pages.saturating_sub(1))", "number", "unit"),
+    ("app/src/app.rs", "        self.model.places.remember(&view);\n", "", "the_library_opens_where_it_was_left"),
+    ("app/src/app.rs", "if !same && !kept {", "if !same {", "the_library_opens_where_it_was_left"),
+    ("app/src/app.rs", "*uri == collection.uri && now", "now", "unit"),
+    ("app/src/app.rs", " || player.track.is_none() {", " {", "unit"),
+    ("app/src/buttons.rs", "value == PRESSED", "value != 0", "buttons_on_the_headphones"),
+    ("app/src/buttons.rs", "            Ok(0) => return,\n            Ok(size) => size,", "            Ok(size) => size,", "looking_for_usb_c_headphones_costs_little"),
+    ("app/src/run.rs", "if port::card().is_some() {", "if false {", "buttons_on_the_headphones"),
     ("app/src/app.rs", "now.duration_since(at) >= VOLUME_ANSWER", "true || now.duration_since(at) >= VOLUME_ANSWER", "unit"),
     ("app/src/app.rs", "(Some(need), Some(volume)) => Some(need.min(volume)),", "(Some(need), Some(_)) => Some(need),", "buttons_reach_the_player"),
     ("app/src/app.rs", "                player.volume_set = Some(now);\n", "", "unit"),

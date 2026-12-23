@@ -70,7 +70,7 @@ headphones on or off, 4 takes a new key, 5 removes Spindle.
 
 Only for a Paperwhite 11 with software 5.19.2, and off unless they turn it on. Before they decide, say
 that this is an experiment: it loads an add-on into the Kindle's memory while headphones are connected.
-It changes no system file. So far it has only played a short tone, on one Kindle with Apple's EarPods.
+It changes no system file. So far it has only been used on one Kindle, with Apple's EarPods.
 Do not recommend buying headphones for it.
 
 If Spindle says to restart the Kindle, they do so before they connect a charger or a computer.

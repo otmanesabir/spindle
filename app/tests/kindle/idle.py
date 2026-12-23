@@ -35,6 +35,12 @@ def paused(kindle):
     run.wait(lambda: kindle.commands()[-1] == "pause", "pause")
 
 
+def paused_on_the_port(kindle):
+    run.on_the_port(kindle)
+    kindle.tap(run.PLAY)
+    run.wait(lambda: kindle.commands()[-1] == "pause", "pause")
+
+
 def headphones_gone_closed(kindle):
     run.playing(kindle)
     close(kindle)
@@ -75,7 +81,7 @@ def spotify_refuses(kindle):
 STATES = [
     (playing, False, 20), (playing_closed, False, 20), (paused, False, 1), (library, False, 1),
     (headphones_gone_closed, True, 1), (behind_a_book, True, 1), (offline, False, 2),
-    (signed_out, False, 1), (spotify_refuses, False, 1),
+    (paused_on_the_port, False, 5), (signed_out, False, 1), (spotify_refuses, False, 1),
 ]
 
 

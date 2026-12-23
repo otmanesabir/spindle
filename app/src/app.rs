@@ -1,5 +1,6 @@
 //! Decides what Spindle does. It takes in events and returns effects, and touches nothing itself.
 
+use crate::buttons::Button;
 use crate::engine;
 use crate::jpeg::Image;
 use crate::kindle::{self, Output};
@@ -54,6 +55,7 @@ pub enum Event {
     NoSound,
     /// The headphones in the USB-C port cannot be used.
     Headphones(Trouble),
+    Button(Button),
     Battery {
         level: u8,
         charging: bool,
@@ -143,6 +145,8 @@ pub struct App {
     /// Whether the owner can see the window at all.
     pub visible: bool,
     shelves: [Option<(Instant, Vec<Collection>)>; 3],
+    /// Which songs `model.tracks` holds and since when.
+    songs_of: Option<(Instant, String)>,
 }
 
 fn notice(title: &str, body: &str, button: Option<(&str, Action)>) -> View {
@@ -163,8 +167,7 @@ fn explain(failure: &Failure) -> String {
     }
 }
 
-fn setup_view(setup: &Setup) -> View {
-    let library = View::Library { shelf: Shelf::Playlists, page: 0 };
+fn setup_view(setup: &Setup, places: &Places) -> View {
     match setup {
         Setup::Keys => notice(
             "Finish setup on your computer",
@@ -216,14 +219,15 @@ fn setup_view(setup: &Setup) -> View {
              you can choose Spindle in Spotify on your phone and play music from there.",
             None,
         ),
-        Setup::Done => library,
+        Setup::Done => places.last(),
     }
 }
 
 impl App {
     pub fn new() -> Self {
         let model = Model {
-            view: setup_view(&Setup::Starting),
+            view: setup_view(&Setup::Starting, &Places::default()),
+            places: Places::default(),
             player: Player::default(),
             shelf: Load::Waiting,
             tracks: Load::Waiting,
@@ -250,6 +254,7 @@ impl App {
             hidden: false,
             visible: true,
             shelves: [None, None, None],
+            songs_of: None,
         }
     }
 
@@ -278,7 +283,7 @@ impl App {
         let before = std::mem::replace(&mut self.setup, setup);
         self.model.signed_out = self.setup == Setup::SignIn;
         self.pairing_since = (self.setup == Setup::Pairing).then_some(now);
-        let mut effects = self.show(setup_view(&self.setup), now);
+        let mut effects = self.show(setup_view(&self.setup, &self.model.places), now);
         if before == Setup::Pairing {
             effects.push(Effect::Pairing(false));
         } else if self.setup == Setup::Pairing {
@@ -302,7 +307,7 @@ impl App {
         let mut effects = Vec::new();
         match &view {
             View::Library { .. } | View::Tracks { .. } if self.setup == Setup::SignIn => {
-                self.model.view = setup_view(&self.setup);
+                self.model.view = setup_view(&self.setup, &self.model.places);
                 return vec![Effect::SignIn];
             }
             View::Library { shelf, .. } => {
@@ -318,13 +323,18 @@ impl App {
             View::Tracks { collection, .. } => {
                 let same = matches!(&self.model.view, View::Tracks { collection: shown, .. }
                     if shown.uri == collection.uri);
-                if !same {
+                let kept = self.songs_of.as_ref().is_some_and(|(at, uri)| {
+                    *uri == collection.uri && now.duration_since(*at) < SHELF_AGE
+                });
+                if !same && !kept {
+                    self.songs_of = None;
                     self.model.tracks = Load::Waiting;
                     effects.push(Effect::LoadTracks(collection.clone()));
                 }
             }
             View::Playing | View::Notice(_) => {}
         }
+        self.model.places.remember(&view);
         self.model.view = view;
         effects
     }
@@ -391,13 +401,13 @@ impl App {
                 _ => {
                     let outdated = self.setup == Setup::Outdated;
                     let mut effects = self.enter(Setup::Starting, now);
-                    self.model.view = setup_view(&self.setup);
+                    self.model.view = setup_view(&self.setup, &self.model.places);
                     effects.push(if outdated { Effect::Update } else { Effect::SetUp });
                     effects
                 }
             },
             Action::SignIn => {
-                self.model.view = setup_view(&Setup::SignIn);
+                self.model.view = setup_view(&Setup::SignIn, &self.model.places);
                 vec![Effect::SignIn]
             }
             Action::SaveReport => vec![Effect::SaveReport],
@@ -410,6 +420,24 @@ impl App {
             }
             Action::Quit => vec![Effect::Quit],
         }
+    }
+
+    /// Buttons on the headphones do what the screen would offer, and nothing else.
+    fn button(&mut self, button: Button, now: Instant) -> Vec<Effect> {
+        let player = &self.model.player;
+        if !matches!(self.setup, Setup::Done | Setup::SignIn) || player.track.is_none() {
+            return Vec::new();
+        }
+        let action = match button {
+            Button::PlayPause if player.elsewhere.is_some() => Action::PlayHere,
+            _ if player.elsewhere.is_some() => return Vec::new(),
+            Button::PlayPause => Action::PlayPause,
+            Button::Next => Action::Next,
+            Button::Previous => Action::Previous,
+            Button::Louder => Action::Louder,
+            Button::Quieter => Action::Quieter,
+        };
+        self.act(action, now)
     }
 
     fn ask_for_headphones(&mut self) -> Vec<Effect> {
@@ -459,6 +487,7 @@ impl App {
                 effects
             }
             Event::Kindle(kindle::Event::Output(output)) => self.output(output, now),
+            Event::Button(button) => self.button(button, now),
             Event::Kindle(kindle::Event::Computer(true)) => {
                 let mut effects = self.enter(Setup::Computer, now);
                 effects.push(self.release());
@@ -539,6 +568,7 @@ impl App {
                 };
                 if matches!(&self.model.view, View::Tracks { collection, .. } if collection.uri == uri)
                 {
+                    self.songs_of = matches!(load, Load::Ready(_)).then_some((now, uri));
                     self.model.tracks = load;
                 }
                 Vec::new()
@@ -1232,6 +1262,83 @@ mod tests {
         let show = || Action::Show(View::Library { shelf: Shelf::Playlists, page: 0 });
         assert_eq!(app.act(show(), now + seconds(1)), []);
         assert_eq!(app.act(show(), now + seconds(700)), [Effect::LoadShelf(Shelf::Playlists)]);
+    }
+
+    #[test]
+    fn the_library_opens_where_it_was_left() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        let collection =
+            |name: &str| Collection { uri: format!("spotify:{name}"), ..Collection::default() };
+        let tracks = |name: &str, page| View::Tracks { collection: collection(name), page };
+        let mut show = |view: View| {
+            let effects = app.act(Action::Show(view.clone()), now);
+            assert!(app.model.view == view);
+            (app.model.places.clone(), effects)
+        };
+        show(View::Library { shelf: Shelf::Playlists, page: 2 });
+        show(View::Library { shelf: Shelf::Albums, page: 1 });
+        show(tracks("a", 0));
+        let (places, _) = show(tracks("a", 3));
+        assert!(places.last_shelf() == View::Library { shelf: Shelf::Albums, page: 1 });
+        assert!(
+            places.shelf(Shelf::Playlists) == View::Library { shelf: Shelf::Playlists, page: 2 }
+        );
+        assert!(places.shelf(Shelf::Recent) == View::Library { shelf: Shelf::Recent, page: 0 });
+        assert!(show(View::Playing).0.last() == tracks("a", 3), "the open album was forgotten");
+        let (places, _) = show(places.last_shelf());
+        assert!(places.last() == places.last_shelf());
+        assert!(places.tracks(&collection("a")) == tracks("a", 3));
+        assert!(places.tracks(&collection("b")) == tracks("b", 0));
+        let (places, _) = show(tracks("a", 0));
+        assert!(places.tracks(&collection("a")) == tracks("a", 0), "the first page was not kept");
+    }
+
+    #[test]
+    fn songs_already_loaded_are_shown_at_once() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        let collection = |name: &str| Collection { uri: name.into(), ..Collection::default() };
+        let open =
+            |name: &str| Action::Show(View::Tracks { collection: collection(name), page: 0 });
+        let load = |name: &str| [Effect::LoadTracks(collection(name))];
+        assert_eq!(app.act(open("a"), now), load("a"));
+        app.handle(Event::Tracks("a".into(), Ok(vec![song("x")])), now);
+        app.act(Action::Show(View::Playing), now);
+        assert_eq!(app.act(open("a"), now), []);
+        assert_eq!(app.model.tracks, Load::Ready(vec![song("x")]));
+        assert_eq!(app.act(open("b"), now), load("b"));
+        assert_eq!(app.model.tracks, Load::Waiting, "songs of another album were shown");
+        assert_eq!(app.act(open("a"), now), load("a"));
+        app.handle(Event::Tracks("a".into(), Ok(vec![song("x")])), now);
+        app.act(Action::Show(View::Playing), now);
+        assert_eq!(app.act(open("a"), now + seconds(700)), load("a"));
+    }
+
+    #[test]
+    fn buttons_on_the_cord_do_what_the_screen_offers() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        let press = |app: &mut App, button| app.handle(Event::Button(button), now);
+        app.act(Action::Quit, now);
+        assert_eq!(press(&mut app, Button::PlayPause), [Effect::Pause]);
+        assert_eq!(press(&mut app, Button::PlayPause), [Effect::Resume]);
+        assert_eq!(press(&mut app, Button::Louder), [Effect::Volume(5)]);
+        assert_eq!(press(&mut app, Button::Quieter), [Effect::Volume(0)]);
+        assert_eq!(press(&mut app, Button::Next), [Effect::Next]);
+        assert_eq!(press(&mut app, Button::Previous), [Effect::Previous]);
+        assert!(!app.visible, "a button brought the window back");
+
+        app.handle(Event::Engine(E::Active(false)), now);
+        assert_eq!(press(&mut app, Button::Louder), []);
+        assert_eq!(press(&mut app, Button::PlayPause), [Effect::Activate]);
+
+        let mut quiet = playing(now);
+        quiet.handle(Event::Engine(E::Track(None)), now);
+        assert_eq!(press(&mut quiet, Button::PlayPause), []);
+        let mut broken = playing(now);
+        broken.handle(Event::Engine(E::Broken), now);
+        assert_eq!(press(&mut broken, Button::PlayPause), []);
     }
 
     #[test]
