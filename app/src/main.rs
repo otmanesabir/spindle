@@ -75,12 +75,13 @@ fn main() -> ExitCode {
                 report::start(places.folder.path("log.txt"))?;
                 report::save(&places.drive, &places.paths)
             }
+            Some("tone") => audio::tone(&audio::Output::Kindle),
             Some("version") => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 Ok(())
             }
             Some(_) => {
-                Err(std::io::Error::other("usage: spindle [open|stop|restore|report|version]"))
+                Err(std::io::Error::other("usage: spindle [open|stop|restore|report|tone|version]"))
             }
         }
     });

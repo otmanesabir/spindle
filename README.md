@@ -1,7 +1,7 @@
 # Spindle
 
 A small Spotify player for the Kindle Paperwhite. The Kindle streams over its own Wi-Fi and plays
-through Bluetooth headphones. No phone or computer is involved once it is set up.
+through Bluetooth headphones, or USB-C ones if the Kindle allows them. No phone or computer is involved once it is set up.
 
 <img src="docs/images/playing.png" width="300" alt="Now playing: artwork, title and controls"> <img src="docs/images/library.png" width="300" alt="The library: a list of playlists">
 
@@ -13,7 +13,9 @@ ARM build in an emulator. Do not count on it until this line changes.
 - Kindle Paperwhite, 11th generation, jailbroken, with a launcher that runs scripts from the
   library (SpiderCat installs one). Other models are untested.
 - Spotify Premium.
-- Bluetooth headphones paired in the Kindle's own settings.
+- Bluetooth headphones paired in the Kindle's own settings. USB-C headphones are handled too, but
+  Amazon switches them on per model and nobody has checked this one. An adapter for 3.5 mm plugs
+  needs its own sound chip.
 - About 200 MB of free space.
 
 ## Install
@@ -29,7 +31,11 @@ Spindle, Spotify's player and your sign-in, and nothing else.
 ## Use
 
 - **✕ while music plays** closes the window and keeps the music. Read, and tap Spindle to return.
-- **✕ while paused** ends Spindle. It also ends by itself ten minutes after the music stops.
+- **✕ while paused** ends Spindle. Closed or behind a book, it also ends by itself after ten
+  minutes without music, because Spotify's player uses power even when it is quiet.
+- Changing or losing headphones pauses the music. Press play to go on with the new ones.
+- Music needs Wi-Fi. Spotify offers no downloads for players like this one, so there is no
+  offline mode.
 - Close the cover and the music keeps playing.
 
 [When something goes wrong](docs/troubleshooting.md) ·
@@ -40,7 +46,7 @@ Spindle, Spotify's player and your sign-in, and nothing else.
 ## Build
 
 Linux, with Rust from [rustup](https://rustup.rs), an ARM cross compiler, `qemu-user`, `xvfb`,
-`xdotool` and `shellcheck`. [The workflow](.github/workflows/verify.yml) lists the exact packages.
+`xdotool`, `shellcheck` and Java. [The workflow](.github/workflows/verify.yml) lists the exact packages.
 
 ```
 make verify    # every check that needs no Spotify account

@@ -14,7 +14,7 @@ You need Spotify Premium and two values from Spotify. This takes about five minu
 
 3. Save this file, eject your Kindle and tap Spindle in your library.
 
-Spindle moves both values to a private place and deletes this file.
+Once Spotify has accepted the key, Spindle moves both values to a private place and deletes this file.
 
 soloist_key =
 client_id =

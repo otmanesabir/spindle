@@ -391,6 +391,13 @@ def sound_never_moves_by_surprise(kindle):
         wait(lambda: kindle.sound() > before + 50_000, "sound on the new headphones")
 
 
+def tone_tries_the_headphones(kindle):
+    tone = lambda: subprocess.run([PROGRAM, "tone"], env=kindle.environment).returncode
+    assert tone() == 0 and kindle.sound() == 44100 * 2 * 4
+    kindle.set("audioOutputConnected", "0")
+    assert tone() == 1, "missing sound was not reported"
+
+
 def stuck_sound_system(kindle):
     playing(kindle)
     kindle.set("stuck")

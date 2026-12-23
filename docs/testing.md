@@ -7,9 +7,37 @@ Spindle has **not** run on a real Kindle yet.
 | Rules for pausing, sleeping, battery and devices | Unit tests | Pass |
 | Sound passes through unchanged | A tone through the bridge, on x86 and emulated ARM | Pass, within half a step of 16-bit |
 | Start to finish, and everything that can go wrong | `app/tests/kindle/run.py`: the real program with stand-ins for the Kindle's tools and Spotify | Pass on x86 and emulated ARM |
-| The tests themselves | `tests/planted.py` plants 16 bugs, one at a time | Every bug is noticed |
+| Headphones on Bluetooth and USB-C, connected, removed and swapped | The same, with a stand-in for the Kindle's sound service | Pass |
+| Everything with a state or shared memory | `make models`, see below | Pass |
+| Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
+| What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 45 wake-ups a second, the same behind a book |
+| The tests themselves | `tests/planted.py` plants 34 bugs, one at a time | Every bug is noticed |
 | Install, update, uninstall, full storage, damaged copy | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | Spotify's player starts with the packaged C library | Emulated ARM, on a Linux 4.9 kernel like the Kindle's | Pass, up to waiting for pairing |
 
-Only a real Kindle can show: sound over Bluetooth, how the screen looks and how fast it reacts,
+## Models
+
+`models/` describes each part that has a state in [TLA+](https://lamport.azurewebsites.net/tla/tla.html),
+and the TLC checker visits every state it can reach.
+
+| Model | What it covers |
+| --- | --- |
+| `Playback` | Playing, pausing, headphones, other devices, staying awake, hiding and ending |
+| `Setup` | The screens from the first start to music, updates, and a computer taking the drive |
+| `Changes` | What Spindle switches on, and putting it back after a crash at any moment |
+| `Player` | Starting, restarting and stopping Spotify's player |
+| `Sink` | The Kindle's sound program refusing, ending or hanging |
+| `SignIn` | The sign-in page, and keeping a sign-in that Spotify replaces |
+| `BridgeObjects` | Memory shared with Spotify's player: who frees what, and when |
+| `BridgeSound` | Sound that is queued, paused, flushed or running out |
+| `Installer` | Installing, updating and removing, with the power lost at any moment |
+
+A model is only worth something if it matches the program and would notice a mistake, so
+`models/check.py` does two more things. It walks the real program through every state of `Playback`
+and `Setup` and fails unless both take exactly the same steps. And it breaks each line of a model in
+every way it knows, and fails if the rules still hold. The few changes that make no difference are
+listed in a `.survivors` file with the reason. The other models are matched to the program by
+reading, and by the planted bugs that make the same mistakes there.
+
+Only a real Kindle can show: sound over Bluetooth and USB-C, how the screen looks and how fast it reacts,
 sleep and the closed cover, the sign-in page in its browser, battery use, and Wi-Fi interruptions.

@@ -23,10 +23,17 @@ can fetch a new one, and it needs a key from the owner.
 starts Soloist with it by name, so no other program on the Kindle sees it.
 
 **The Kindle's sound system.** Spindle hands sound to the `mixersink` that reads books aloud. It
-handles Bluetooth, so Spindle needs no drivers.
+handles Bluetooth and USB-C, so Spindle needs no drivers.
 
 **Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The page in the browser is
 standard OAuth with PKCE and only allows reading the library and controlling playback.
+
+**Little work, seldom.** Paused, Spindle does nothing until something happens. Playing, it wakes up
+about 45 times a second, only to pass on sound, and starts no programs. Spotify's player wakes up
+over 100 times a second even when paused, so Spindle ends it after ten quiet minutes out of sight.
+
+**No offline mode.** Spotify's player only has a temporary cache, and its terms forbid keeping
+copies. Spindle does not work around that.
 
 **No interface toolkit.** Spindle draws the screen itself and speaks the few X11 messages it needs.
 It redraws only what changed, which matters on e-ink.

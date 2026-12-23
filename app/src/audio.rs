@@ -222,6 +222,26 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
     }
 }
 
+/// Two quiet seconds of 440 Hz, to try the headphones without Spotify.
+pub fn tone(output: &Output) -> io::Result<()> {
+    let form = (44_100, 2);
+    let mut sound = Vec::new();
+    for at in 0..form.0 * 2 {
+        let height = (f64::from(at) * 440.0 * std::f64::consts::TAU / f64::from(form.0)).sin();
+        let sample = ((height * 2_000.0) as i16).to_le_bytes();
+        sound.extend([sample, sample].concat());
+    }
+    let mut sink = None;
+    play(&mut sink, output, form, &sound)?;
+    thread::sleep(length(sound.len(), form) + SINK_BUFFER);
+    if let Some(Sink { child: Some(child), .. }) = &mut sink
+        && child.try_wait()?.is_some()
+    {
+        return Err(io::ErrorKind::BrokenPipe.into());
+    }
+    Ok(())
+}
+
 fn length(bytes: usize, (rate, channels): (u32, u32)) -> Duration {
     Duration::from_micros(bytes as u64 * 1_000_000 / u64::from(rate * channels * 2))
 }
