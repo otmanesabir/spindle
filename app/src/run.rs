@@ -494,7 +494,9 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
                     note(&format!("player ready, paired {paired}, active {active}"));
                 }
                 engine::Event::Playback(playback) => note(&format!("{playback:?}")),
-                engine::Event::Expired | engine::Event::Broken => note(&format!("{event:?}")),
+                engine::Event::Expired | engine::Event::Broken | engine::Event::Unreachable => {
+                    note(&format!("{event:?}"))
+                }
                 _ => {}
             }
             let _ = forward.events.send(Message::Engine(player, event));

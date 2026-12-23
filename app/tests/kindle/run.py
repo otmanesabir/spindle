@@ -741,6 +741,24 @@ def wifi_drops_and_returns(kindle):
     assert len(kindle.commands()) == sent, "the music was touched"
 
 
+def waits_for_wifi_before_starting_the_player(kindle):
+    """Spotify's player never logs in if it was started without a connection."""
+    kindle.set("offline")
+    kindle.start()
+    waiting = wait(lambda: steady(kindle.picture, 1.5) and kindle.picture(), "a message")
+    kindle.screenshot("live-waiting")
+    assert not kindle.lines("starts"), "the player was started without a connection"
+    (kindle.state / "offline").unlink()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    wait(lambda: kindle.picture() != waiting, "the library on screen")
+    kindle.set("offline")
+    os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
+    time.sleep(4)
+    assert len(kindle.lines("starts")) == 1, "the player was restarted without a connection"
+    (kindle.state / "offline").unlink()
+    wait(lambda: len(kindle.lines("starts")) == 2, "the player again", 15)
+
+
 def account_without_premium(kindle):
     kindle.free_account = True
     library_to_music(kindle)

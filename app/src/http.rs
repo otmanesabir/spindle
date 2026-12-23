@@ -90,6 +90,14 @@ fn connect(host: &str) -> io::Result<TcpStream> {
     Err(last)
 }
 
+pub fn reachable() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(offline) = std::env::var_os("SPINDLE_TEST_OFFLINE") {
+        return !Path::new(&offline).exists();
+    }
+    connect("api.spotify.com").is_ok()
+}
+
 pub fn send(request: &Request) -> io::Result<Reply> {
     let mut input = ask(request)?;
     let head = read_head(&mut input)?;

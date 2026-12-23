@@ -137,6 +137,7 @@ fn message(app: &App) -> &'static str {
         "Setup didn’t finish" => "failed",
         "Spotify’s player needs an update" => "outdated",
         "Starting" => "starting",
+        "Waiting for Spotify" => "unreachable",
         "Choose Spindle in Spotify" => "pairing",
         "Sign in to see your library" => "signin",
         "Sign-in didn’t finish" => "sign-in failed",
@@ -168,6 +169,7 @@ const SETUP: &[Step] = &[
         player(app, *now, engine::Event::Account { paired: true, active: false })
     }),
     ("expired", |app, now| player(app, *now, engine::Event::Expired)),
+    ("unreachable", |app, now| player(app, *now, engine::Event::Unreachable)),
     ("broken", |app, now| player(app, *now, engine::Event::Broken)),
     ("sign-in expired", |app, now| {
         event(app, *now, Event::Shelf(Shelf::Playlists, Err(Failure::Expired)))

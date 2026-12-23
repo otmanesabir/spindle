@@ -33,6 +33,8 @@ pub enum Setup {
     /// Spotify's player has expired and has to be replaced.
     Outdated,
     Starting,
+    /// Spotify cannot be reached, so its player has not been started.
+    Unreachable,
     Pairing,
     SignIn,
     /// Spotify's player ended several times in a row.
@@ -155,6 +157,11 @@ fn setup_view(setup: &Setup) -> View {
             Some(("Update", Action::Retry)),
         ),
         Setup::Starting => notice("Starting", "This takes a few seconds.", None),
+        Setup::Unreachable => notice(
+            "Waiting for Spotify",
+            "Check that your Kindle is connected to Wi-Fi. Spindle goes on by itself.",
+            None,
+        ),
         Setup::Pairing => notice(
             "Choose Spindle in Spotify",
             "On your phone, use the same Wi-Fi as this Kindle. Open Spotify, play any song, tap \
@@ -503,7 +510,7 @@ impl App {
             },
             engine::Event::Account { paired: true, active } => {
                 let mut effects = self.active(active, now);
-                if matches!(self.setup, Setup::Starting | Setup::Pairing) {
+                if matches!(self.setup, Setup::Starting | Setup::Pairing | Setup::Unreachable) {
                     effects.extend(self.enter(Setup::Done, now));
                 }
                 effects
@@ -534,6 +541,11 @@ impl App {
             engine::Event::Expired => {
                 self.model.player.playback = Playback::Stopped;
                 self.enter(Setup::Outdated, now)
+            }
+            engine::Event::Unreachable => {
+                self.model.player.playback = Playback::Stopped;
+                self.active = false;
+                self.enter(Setup::Unreachable, now)
             }
             engine::Event::Broken => {
                 self.model.player.playback = Playback::Stopped;

@@ -1,5 +1,6 @@
 //! Runs Soloist, Spotify's own headless player, and talks to it over its local WebSocket.
 
+use crate::http;
 use crate::json::Json;
 use crate::kindle::end_with_us;
 use crate::model::{Playback, Track};
@@ -19,6 +20,7 @@ const LOADER: &str = "ld-linux-armhf.so.3";
 const CACHE_MEGABYTES: &str = "100";
 const EXPIRED: i32 = 10;
 const MAX_RESTARTS: usize = 3;
+const NEXT_TRY: Duration = Duration::from_secs(5);
 const RESTART_WINDOW: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +37,8 @@ pub enum Event {
     Volume(u8),
     Shuffle(bool),
     Refused(String),
+    /// The engine only starts once Spotify can be reached.
+    Unreachable,
     /// The engine build is too old and has to be replaced.
     Expired,
     /// The engine keeps stopping; Spindle has given up restarting it.
@@ -120,12 +124,28 @@ impl Engine {
                 return;
             }
             thread::sleep(Duration::from_secs(starts.len() as u64 * 2));
+            self.wait_for_spotify(events);
             starts.push(Instant::now());
             let _ = self.session(events);
             self.link.lock().unwrap().take();
             if self.finish() == Some(EXPIRED) && !self.stopping.load(SeqCst) {
                 let _ = events.send(Event::Expired);
                 return;
+            }
+        }
+    }
+
+    /// Without a connection Soloist starts logged out, and stays so when the connection is back.
+    fn wait_for_spotify(&self, events: &Sender<Event>) {
+        let mut told = false;
+        while !self.stopping.load(SeqCst) && !http::reachable() {
+            if !told {
+                told = true;
+                let _ = events.send(Event::Unreachable);
+            }
+            let until = Instant::now() + NEXT_TRY;
+            while !self.stopping.load(SeqCst) && Instant::now() < until {
+                thread::sleep(Duration::from_secs(1));
             }
         }
     }

@@ -3,7 +3,7 @@
 (* are open: the other half of app/src/app.rs. `check.py` compares every     *)
 (* step here with what the real code does.                                   *)
 
-Stages == {"keys", "download", "failed", "outdated", "starting", "pairing", "signin",
+Stages == {"keys", "download", "failed", "outdated", "starting", "unreachable", "pairing", "signin",
            "broken", "computer", "done"}
 
 VARIABLES
@@ -53,7 +53,7 @@ Unpaired ==
 
 Paired ==
     /\ event' = "paired"
-    /\ IF stage \in {"starting", "pairing"}
+    /\ IF stage \in {"starting", "unreachable", "pairing"}
        THEN Enter("done") /\ effects' = Ports("done") \cup Shows("done")
        ELSE effects' = {} /\ UNCHANGED <<stage, screen, ports>>
 
@@ -61,6 +61,11 @@ Expired ==
     /\ event' = "expired"
     /\ Enter("outdated")
     /\ effects' = Ports("outdated")
+
+Unreachable ==
+    /\ event' = "unreachable"
+    /\ Enter("unreachable")
+    /\ effects' = Ports("unreachable")
 
 Broken ==
     /\ event' = "broken"
@@ -121,7 +126,7 @@ ReportDone(saved) ==
 \* Setup work, Soloist and the network answer in any order, even long after they were asked.
 Next ==
     \/ \E what \in {"keys", "download", "failed", "starting"}: SetupSays(what)
-    \/ Unpaired \/ Paired \/ Expired \/ Broken \/ SignInNeeded \/ SignedIn \/ SignInFails
+    \/ Unpaired \/ Paired \/ Unreachable \/ Expired \/ Broken \/ SignInNeeded \/ SignedIn \/ SignInFails
     \/ ComputerConnected \/ ComputerGone
     \/ "retry" \in Buttons(screen) /\ TapRetry
     \/ "sign in" \in Buttons(screen) /\ TapSignIn
@@ -142,18 +147,19 @@ PortsToldRight == [][
     /\ ("close ports" \in effects' => ports /\ ~ports')]_vars
 
 \* The owner can always go on: there is a button, or something is under way that ends.
-UnderWay == {"download", "starting", "pairing", "computer", "library"}
+UnderWay == {"download", "starting", "unreachable", "pairing", "computer", "library"}
 AlwaysAWay == Buttons(screen) # {} \/ screen \in UnderWay
 
 \* The screen tells what is really missing.
 Honest == [][
-    /\ (event' \in {"unpaired", "expired", "broken", "sign-in expired", "computer connected"}
+    /\ (event' \in {"unpaired", "expired", "broken", "unreachable", "sign-in expired", "computer connected"}
             => stage' = CASE event' = "unpaired" -> "pairing" [] event' = "expired" -> "outdated"
-                        [] event' = "broken" -> "broken" [] event' = "sign-in expired" -> "signin"
+                        [] event' = "broken" -> "broken" [] event' = "unreachable" -> "unreachable"
+                        [] event' = "sign-in expired" -> "signin"
                         [] OTHER -> "computer")
     /\ (event' \in {"keys", "download", "failed", "starting"} => stage' = event')
     /\ (event' = "signed in" => stage' = "done")
-    /\ (event' = "paired" => stage' = IF stage \in {"starting", "pairing"} THEN "done" ELSE stage)
+    /\ (event' = "paired" => stage' = IF stage \in {"starting", "unreachable", "pairing"} THEN "done" ELSE stage)
     /\ (stage' # stage => screen' = Message(stage'))
     /\ (screen' = "sign-in failed" /\ screen # screen' => event' = "sign-in fails" /\ stage = "signin")
     /\ (event' = "sign-in fails" /\ stage = "signin" => screen' = "sign-in failed")
