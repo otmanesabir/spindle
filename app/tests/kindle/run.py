@@ -477,7 +477,7 @@ def usb_headphones(kindle):
     wait(lambda: kindle.lines("BTstate") == ["1"], "a way to connect other headphones")
     assert kindle.commands()[-1] == "pause", "music into nothing"
     kindle.output(2)
-    time.sleep(0.2)
+    assert steady(lambda: len(kindle.commands())), "music restarted by itself"
     kindle.tap(PLAY)
     wait(lambda: kindle.commands()[-1] == "play", "play again")
 
@@ -819,11 +819,11 @@ def looking_for_usb_c_headphones_costs_little(kindle):
     looks(port)
     wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
     time.sleep(2)
-    spends(kindle, "looking for USB-C headphones", cpu=3, wakes=3)
+    spends(kindle, "looking for USB-C headphones", cpu=3, wakes=3, seconds=15)
     port.plug = "headphones"
     wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
     time.sleep(2)
-    spends(kindle, "USB-C headphones, no music", cpu=3, wakes=3)
+    spends(kindle, "USB-C headphones, no music", cpu=3, wakes=3, seconds=15)
     port.plug = "charger"
     rests(port)
     time.sleep(1)
@@ -969,6 +969,14 @@ def killed_spindle_leaves_nothing_behind(kindle):
     assert not (kindle.home / "changes").exists()
 
 
+def environment(process):
+    """Empty for a process that has ended or is none of ours."""
+    try:
+        return pathlib.Path(f"/proc/{process}/environ").read_bytes()
+    except (FileNotFoundError, PermissionError):
+        return b""
+
+
 def music_goes_on_while_reading(kindle):
     """Taps the book, closes the window, and is force-closed by the Kindle as it does for books."""
     def tap_book():
@@ -995,8 +1003,7 @@ def music_goes_on_while_reading(kindle):
     book = tap_book()
     wait(lambda: set(kindle.picture()) != {0}, "the window again")
     run = subprocess.run(["pgrep", "-u", str(os.getuid()), "-f", " run$"], capture_output=True, text=True)
-    ours = [p for p in run.stdout.split() if str(kindle.home).encode() in
-            pathlib.Path(f"/proc/{p}/environ").read_bytes()]
+    ours = [p for p in run.stdout.split() if str(kindle.home).encode() in environment(p)]
     os.kill(int(ours[-1]), signal.SIGKILL)
     wait(lambda: kindle.lines("BTstate") == ["0"], "the guard to put Bluetooth back")
     book.wait(5)

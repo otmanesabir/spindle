@@ -12,7 +12,7 @@ verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 lint:
 	cargo fmt --check
 	cargo clippy -q --all-targets -- -D warnings
-	shellcheck -s sh kindle/*.sh tests/*.sh
+	shellcheck -s sh kindle/*.sh kindle/usb-c/*.sh tests/*.sh
 	perl -wc "kindle/Sign in to Spotify.command"
 	perl -wc kindle/install.pl
 
