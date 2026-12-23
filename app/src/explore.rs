@@ -91,8 +91,8 @@ const PLAYBACK: &[Step] = &[
     }),
     ("tap close", |app, now| tap(app, *now, Action::Quit)),
     ("tap book", |app, _| Some(app.show_again())),
-    ("cover", |app, _| {
-        app.seen(!app.visible);
+    ("cover", |app, now| {
+        app.seen(!app.visible, *now);
         Some(Vec::new())
     }),
     ("wait", |app, now| {
@@ -109,12 +109,13 @@ fn playback(app: &App, now: Instant) -> String {
     let asked = app.taking_over.is_some_and(|at| now - at < TAKEOVER_LIMIT);
     format!(
         "active={} asked={asked} elsewhere={} hidden={} output={output} playback={} quiet={quiet} \
-         seen={}",
+         seen={} there={}",
         app.active,
         app.model.player.elsewhere.is_some(),
         app.hidden,
         format!("{:?}", app.model.player.playback).to_lowercase(),
         app.visible,
+        app.playing_there,
     )
 }
 

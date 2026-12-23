@@ -249,7 +249,7 @@ impl Runner {
                 Vec::new()
             }
             Message::Window(x11::Event::Visible(visible)) => {
-                self.app.seen(visible);
+                self.app.seen(visible, now);
                 Vec::new()
             }
             Message::Window(x11::Event::Press(x, y)) => {

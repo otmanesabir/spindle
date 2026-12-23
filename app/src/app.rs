@@ -102,6 +102,8 @@ pub struct App {
     active: bool,
     /// When "Play here" was tapped, until this device has taken over.
     taking_over: Option<Instant>,
+    /// Another device plays. If the music then moves here, it is already playing.
+    playing_there: bool,
     /// When music was last heard or asked for, unless it plays. Waiting for a lost connection
     /// counts as quiet, or it would keep the Kindle awake until the battery is empty.
     quiet_since: Option<Instant>,
@@ -197,6 +199,7 @@ impl App {
             output: None,
             active: false,
             taking_over: None,
+            playing_there: false,
             quiet_since: None,
             tended_at: None,
             warned: false,
@@ -365,6 +368,7 @@ impl App {
         let player = &mut self.model.player;
         player.position = Some(Position { at: player.elapsed(now), when: now });
         player.playback = Playback::Paused;
+        self.playing_there = false;
         self.quiet_since = Some(now);
         vec![Effect::Pause]
     }
@@ -544,12 +548,16 @@ impl App {
         if active {
             player.elsewhere = None;
             let asked = self.taking_over.take();
-            if self.output == Some(Output::Nothing) && self.sounding() {
+            let there = std::mem::take(&mut self.playing_there);
+            if self.output == Some(Output::Nothing) && (self.sounding() || there) {
                 self.say("Connect your headphones first");
                 return self.pause(now);
             }
             if asked.is_some_and(|at| now.duration_since(at) < TAKEOVER_LIMIT) {
                 return vec![Effect::Resume];
+            }
+            if there {
+                return self.playback(Playback::Playing, now);
             }
         } else if was && player.track.is_some() {
             player.playback = Playback::Paused;
@@ -561,6 +569,24 @@ impl App {
     }
 
     fn playback(&mut self, playback: Playback, now: Instant) -> Vec<Effect> {
+        let sounds = matches!(playback, Playback::Playing | Playback::Loading);
+        // While loading, the owner has just asked for music here.
+        if sounds && !self.active && self.model.player.playback != Playback::Loading {
+            return self.plays_elsewhere(playback, now);
+        }
+        self.playing_there = false;
+        self.shows(playback, now);
+        if !sounds {
+            return Vec::new();
+        }
+        if self.active && self.output == Some(Output::Nothing) {
+            self.say("Connect your headphones first");
+            return self.pause(now);
+        }
+        self.stay_awake(now)
+    }
+
+    fn shows(&mut self, playback: Playback, now: Instant) {
         let player = &mut self.model.player;
         if player.playback == Playback::Playing && playback != Playback::Playing {
             player.position = Some(Position { at: player.elapsed(now), when: now });
@@ -576,14 +602,18 @@ impl App {
         } else {
             self.quiet_since.get_or_insert(now);
         }
-        if matches!(playback, Playback::Paused | Playback::Stopped) {
+    }
+
+    /// Music on another device is left alone. The screen only offers to bring it here.
+    fn plays_elsewhere(&mut self, playback: Playback, now: Instant) -> Vec<Effect> {
+        self.playing_there = playback == Playback::Playing;
+        self.shows(Playback::Paused, now);
+        let elsewhere = &mut self.model.player.elsewhere;
+        if elsewhere.is_some() {
             return Vec::new();
         }
-        if self.output == Some(Output::Nothing) {
-            self.say("Connect your headphones first");
-            return self.pause(now);
-        }
-        self.stay_awake(now)
+        *elsewhere = Some("another device".into());
+        vec![Effect::FindActiveDevice]
     }
 
     fn track(&mut self, track: Option<Track>, now: Instant) -> Vec<Effect> {
@@ -631,8 +661,17 @@ impl App {
     }
 
     /// The window has been covered or uncovered. A hidden one stays unseen.
-    pub fn seen(&mut self, visible: bool) {
+    pub fn seen(&mut self, visible: bool, now: Instant) {
         self.visible = visible && !self.hidden;
+        if !self.visible && self.model.player.playback != Playback::Playing {
+            self.quiet_since.get_or_insert(now);
+        }
+    }
+
+    /// Spotify's player costs power even when it is quiet, so it does not wait behind a book. The
+    /// sign-in page covers the window too, but that is part of using it.
+    fn unused(&self) -> bool {
+        self.hidden || (!self.visible && self.setup == Setup::Done)
     }
 
     pub fn show_again(&mut self) -> Vec<Effect> {
@@ -643,7 +682,7 @@ impl App {
 
     /// Called whenever `next_tick` has passed.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
-        if self.hidden && self.may_sleep(now) {
+        if self.unused() && self.may_sleep(now) {
             return vec![Effect::Quit];
         }
         match self.tended_at {
@@ -655,14 +694,14 @@ impl App {
     /// When the screen or the Kindle next needs attention without anything having happened.
     pub fn next_tick(&self, now: Instant) -> Option<Duration> {
         if self.may_sleep(now) {
-            return self.hidden.then_some(Duration::ZERO);
+            return self.unused().then_some(Duration::ZERO);
         }
         let mut wait = QUIET_TICK;
         if let Some(at) = self.quiet_since {
             wait = wait.min(QUIET_LIMIT.saturating_sub(now.duration_since(at)));
         }
         let player = &self.model.player;
-        if player.playback == Playback::Playing && self.visible && !self.hidden {
+        if player.playback == Playback::Playing && self.visible {
             let into = player.elapsed(now).as_millis() % TICK.as_millis();
             let next = TICK - Duration::from_millis(into as u64) + Duration::from_millis(5);
             wait = wait.min(next.max(SHORTEST_TICK));
@@ -788,6 +827,24 @@ mod tests {
     }
 
     #[test]
+    fn a_quiet_player_does_not_stay_behind_a_book() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        app.seen(false, now);
+        assert_eq!(app.tick(now + seconds(9000)), [Effect::StayAwake], "music while reading");
+        let paused = now + seconds(9001);
+        app.handle(Event::Engine(E::Playback(Playback::Paused)), paused);
+        assert_ne!(app.tick(paused + seconds(599)), [Effect::Quit]);
+        assert_eq!(app.tick(paused + seconds(600)), [Effect::Quit]);
+        // The browser with the sign-in page covers the window as well.
+        let mut signing_in = App::new();
+        signing_in.handle(Event::Setup(Setup::SignIn), now);
+        signing_in.seen(false, now);
+        assert_eq!(signing_in.tick(now + seconds(700)), []);
+        assert_eq!(signing_in.next_tick(now + seconds(700)), None);
+    }
+
+    #[test]
     fn warns_once_on_low_battery_and_stops_when_empty() {
         let now = Instant::now();
         let mut app = playing(now);
@@ -817,6 +874,22 @@ mod tests {
         app.handle(Event::Engine(E::Active(false)), now);
         app.act(Action::PlayHere, now);
         assert_eq!(app.handle(Event::Engine(E::Active(true)), now + seconds(31)), []);
+    }
+
+    #[test]
+    fn music_on_another_device_is_left_alone() {
+        let now = Instant::now();
+        let mut app = App::new();
+        app.handle(Event::Engine(E::Account { paired: true, active: false }), now);
+        app.handle(output(Output::Nothing), now);
+        app.handle(Event::Engine(E::Track(Some(song("a")))), now);
+        let started = Event::Engine(E::Playback(Playback::Playing));
+        assert_eq!(app.handle(started, now), [Effect::FindActiveDevice]);
+        assert!(app.model.player.elsewhere.is_some());
+        let again = Event::Engine(E::Playback(Playback::Playing));
+        assert_eq!(app.handle(again, now), []);
+        // The music is moved here from the phone, which has no headphones to play to.
+        assert_eq!(app.handle(Event::Engine(E::Active(true)), now), [Effect::Pause]);
     }
 
     #[test]
