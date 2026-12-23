@@ -1,6 +1,16 @@
 # What has been tested
 
-Spindle has **not** run on a real Kindle yet.
+Spindle has run on one real Kindle, a Paperwhite 11 with firmware 5.19.2, but music has **not** been
+heard from it yet. What that Kindle showed so far:
+
+| On the Kindle | Result |
+| --- | --- |
+| Installing, starting, drawing and tapping | Works |
+| Signing in on a Mac | Works; showing the library afterwards has not been confirmed |
+| Left alone for ten minutes | Failed: Spindle used up the memory and the Kindle ended it. Fixed since, and now a test |
+| Sound over USB-C, tried with a separate program | Apple's USB-C EarPods played a two-second tone |
+
+Everything below was tested on a computer.
 
 | What | How | Result |
 | --- | --- | --- |
@@ -10,9 +20,10 @@ Spindle has **not** run on a real Kindle yet.
 | Headphones on Bluetooth and USB-C, connected, removed and swapped | The same, with a stand-in for the Kindle's sound service | Pass |
 | Everything with a state or shared memory | `make models`, see below | Pass |
 | Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
-| What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 45 wake-ups a second, the same behind a book |
+| What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 52 wake-ups a second, the same behind a book |
+| Memory | The most Spindle uses in every scenario, which may not pass 40 MB | At most 13 MB |
 | An hour of constant use | `make soak`: new songs with artwork, headphones swapped, the player killed | 10,218 actions without an error; memory stayed at about 11 MB, with 18 or 19 open files and 15 threads |
-| The tests themselves | `tests/planted.py` plants 55 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 57 bugs, one at a time | Every bug is noticed |
 | Install, update, repair, uninstall, full storage, damaged files, power lost at every step | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | The installer: a check, a first install, updates, repairs, a full or wrong Kindle, wrong keys, a refused or skipped sign-in, the cable pulled at every step, removal | `kindle/test_install.py`, in a real terminal on Linux, with stand-ins for the drive, the browser and a Mac's programs | Pass |
 | From the installer to the library | The real installer, then the real program with what it left, in `app/tests/kindle/run.py` | Pass |
@@ -32,6 +43,7 @@ and the TLC checker visits every state it can reach.
 | `Sink` | The Kindle's sound program refusing, ending or hanging |
 | `SignIn` | Signing in through the drive or the installer, and keeping a sign-in that Spotify replaces |
 | `BridgeObjects` | Memory shared with Spotify's player: who frees what, and when |
+| `BridgeLoop` | Which thread runs the events of the player's main loop, and that none is left waiting |
 | `BridgeSound` | Sound that is queued, paused, flushed or running out |
 | `Installer` | Installing, updating and removing, with the power lost at any moment |
 

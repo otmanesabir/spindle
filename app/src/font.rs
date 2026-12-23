@@ -8,7 +8,7 @@ const MAX_COMPOSITE_DEPTH: usize = 5;
 const MAX_POINTS: usize = 20_000;
 
 pub struct Font {
-    data: Vec<u8>,
+    data: &'static [u8],
     cmap: Cmap,
     glyf: usize,
     loca: usize,
@@ -46,32 +46,32 @@ fn u32_at(data: &[u8], at: usize) -> usize {
 }
 
 impl Font {
-    pub fn new(data: Vec<u8>) -> Option<Font> {
-        if u32_at(&data, 0) != 0x0001_0000 {
+    pub fn new(data: &'static [u8]) -> Option<Font> {
+        if u32_at(data, 0) != 0x0001_0000 {
             return None;
         }
-        let tables = usize::from(u16_at(&data, 4));
+        let tables = usize::from(u16_at(data, 4));
         let table = |tag: &[u8; 4]| {
             (0..tables)
                 .map(|index| 12 + index * 16)
                 .find(|&at| data.get(at..at + 4) == Some(tag))
-                .map(|at| u32_at(&data, at + 8))
+                .map(|at| u32_at(data, at + 8))
                 .filter(|&start| start < data.len())
         };
         let (head, hhea, maxp) = (table(b"head")?, table(b"hhea")?, table(b"maxp")?);
-        let units = f32::from(u16_at(&data, head + 18));
+        let units = f32::from(u16_at(data, head + 18));
         if units < 16.0 {
             return None;
         }
         Some(Font {
-            cmap: Cmap::find(&data, table(b"cmap")?)?,
+            cmap: Cmap::find(data, table(b"cmap")?)?,
             glyf: table(b"glyf")?,
             loca: table(b"loca")?,
             hmtx: table(b"hmtx")?,
-            kerning: table(b"GPOS").map(|gpos| pair_tables(&data, gpos)).unwrap_or_default(),
-            long_loca: u16_at(&data, head + 50) != 0,
-            glyphs: u16_at(&data, maxp + 4),
-            metrics: u16_at(&data, hhea + 34).max(1),
+            kerning: table(b"GPOS").map(|gpos| pair_tables(data, gpos)).unwrap_or_default(),
+            long_loca: u16_at(data, head + 50) != 0,
+            glyphs: u16_at(data, maxp + 4),
+            metrics: u16_at(data, hhea + 34).max(1),
             units,
             data,
         })
@@ -79,8 +79,8 @@ impl Font {
 
     pub fn glyph(&self, c: char) -> Option<u16> {
         let glyph = match self.cmap {
-            Cmap::Full(at) => lookup_full(&self.data, at, c as usize),
-            Cmap::Short(at) => lookup_short(&self.data, at, u32::from(c)),
+            Cmap::Full(at) => lookup_full(self.data, at, c as usize),
+            Cmap::Short(at) => lookup_short(self.data, at, u32::from(c)),
         };
         (glyph != 0 && glyph < self.glyphs).then_some(glyph)
     }
@@ -88,12 +88,12 @@ impl Font {
     /// Distance to the next letter, in ems.
     pub fn advance(&self, glyph: u16) -> f32 {
         let index = usize::from(glyph.min(self.metrics - 1));
-        f32::from(u16_at(&self.data, self.hmtx + index * 4)) / self.units
+        f32::from(u16_at(self.data, self.hmtx + index * 4)) / self.units
     }
 
     /// Adjustment between two letters, in ems.
     pub fn kern(&self, left: u16, right: u16) -> f32 {
-        let found = self.kerning.iter().find_map(|&at| pair_value(&self.data, at, left, right));
+        let found = self.kerning.iter().find_map(|&at| pair_value(self.data, at, left, right));
         f32::from(found.unwrap_or(0)) / self.units
     }
 
@@ -128,8 +128,8 @@ impl Font {
             return None;
         }
         let offset = |index: usize| match self.long_loca {
-            true => u32_at(&self.data, self.loca + index * 4),
-            false => usize::from(u16_at(&self.data, self.loca + index * 2)) * 2,
+            true => u32_at(self.data, self.loca + index * 4),
+            false => usize::from(u16_at(self.data, self.loca + index * 2)) * 2,
         };
         let (start, end) = (offset(index), offset(index + 1));
         (end > start).then_some(self.glyf + start)
@@ -137,7 +137,7 @@ impl Font {
 
     fn outline(&self, glyph: u16, depth: usize, out: &mut Vec<Contour>) {
         let Some(at) = self.location(glyph) else { return };
-        match i16_at(&self.data, at) {
+        match i16_at(self.data, at) {
             count @ 0.. => self.simple(at + 10, count as usize, out),
             _ if depth < MAX_COMPOSITE_DEPTH => self.composite(at + 10, depth, out),
             _ => {}
@@ -145,7 +145,7 @@ impl Font {
     }
 
     fn simple(&self, at: usize, contours: usize, out: &mut Vec<Contour>) {
-        let data = &self.data;
+        let data = self.data;
         if contours == 0 {
             return;
         }
@@ -193,7 +193,7 @@ impl Font {
     }
 
     fn composite(&self, mut at: usize, depth: usize, out: &mut Vec<Contour>) {
-        let data = &self.data;
+        let data = self.data;
         for _ in 0..64 {
             let flags = u16_at(data, at);
             let part = u16_at(data, at + 2);
@@ -411,7 +411,7 @@ mod tests {
     use super::*;
 
     fn font() -> Font {
-        Font::new(include_bytes!("../assets/Text.ttf").to_vec()).unwrap()
+        Font::new(include_bytes!("../assets/Text.ttf")).unwrap()
     }
 
     #[test]
@@ -442,14 +442,14 @@ mod tests {
     #[test]
     fn damaged_files_never_panic() {
         let whole = include_bytes!("../assets/Text.ttf");
-        assert!(Font::new(b"OTTO".to_vec()).is_none());
+        assert!(Font::new(b"OTTO").is_none());
         for step in 1..60 {
             let mut data = whole.to_vec();
             for at in (step * 7..data.len()).step_by(step * 97 + 11) {
                 data[at] = data[at].wrapping_mul(31).wrapping_add(step as u8);
             }
             data.truncate(whole.len() * step / 60 + 2000);
-            let Some(font) = Font::new(data) else { continue };
+            let Some(font) = Font::new(data.leak()) else { continue };
             for c in "HéTo ß漢".chars() {
                 let glyph = font.glyph(c).unwrap_or(5);
                 font.advance(glyph);

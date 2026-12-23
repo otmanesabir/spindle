@@ -48,6 +48,7 @@ struct Component {
     /// Blocks that hold picture, used by scans of a single component.
     columns: usize,
     rows: usize,
+    /// Only for the brightness; the other components are read past.
     blocks: Vec<[i16; 64]>,
 }
 
@@ -239,7 +240,8 @@ fn read_frame(body: &[u8], progressive: bool) -> Option<Frame> {
     let units_down = height.div_ceil(8 * most_down);
     let components = parts
         .iter()
-        .map(|part| {
+        .enumerate()
+        .map(|(index, part)| {
             let (across, down) = factors(part);
             let stride = units_across * across;
             Component {
@@ -250,7 +252,7 @@ fn read_frame(body: &[u8], progressive: bool) -> Option<Frame> {
                 stride,
                 columns: (width * across).div_ceil(8 * most_across),
                 rows: (height * down).div_ceil(8 * most_down),
-                blocks: vec![[0; 64]; stride * units_down * down],
+                blocks: vec![[0; 64]; if index == 0 { stride * units_down * down } else { 0 }],
             }
         })
         .collect();
@@ -286,6 +288,9 @@ fn read_scan(
     if scan.end > 63 || scan.start > scan.end || scan.low > 13 || chosen.is_empty() {
         return None;
     }
+    if chosen.iter().all(|&(index, ..)| index > 0) {
+        return Some(());
+    }
     let single = chosen.len() == 1;
     let (across, down) = match single {
         true => {
@@ -296,6 +301,7 @@ fn read_scan(
     };
     let mut last = [0i32; 4];
     let mut run = 0u32;
+    let mut colour = [0; 64];
     for unit in 0..across * down {
         if interval > 0 && unit > 0 && unit % interval == 0 {
             if !bits.restart() {
@@ -314,7 +320,10 @@ fn read_scan(
             for part in 0..wide * tall {
                 let x = column * wide + part % wide;
                 let y = row * tall + part / wide;
-                let block = component.blocks.get_mut(y * component.stride + x)?;
+                let block = match index {
+                    0 => component.blocks.get_mut(y * component.stride + x)?,
+                    _ => &mut colour,
+                };
                 let last = last.get_mut(slot)?;
                 match frame.progressive {
                     true => progressive_block(block, &scan, bits, dc, ac, last, &mut run),

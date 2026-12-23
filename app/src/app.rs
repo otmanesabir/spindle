@@ -120,6 +120,7 @@ pub struct App {
     /// When music was last heard or asked for, unless it plays. Waiting for a lost connection
     /// counts as quiet, or it would keep the Kindle awake until the battery is empty.
     quiet_since: Option<Instant>,
+    pub quiet_limit: Duration,
     /// When the Kindle was last looked after.
     tended_at: Option<Instant>,
     warned: bool,
@@ -224,6 +225,7 @@ impl App {
             taking_over: None,
             playing_there: false,
             quiet_since: None,
+            quiet_limit: QUIET_LIMIT,
             tended_at: None,
             warned: false,
             hidden: false,
@@ -711,7 +713,7 @@ impl App {
 
     fn may_sleep(&self, now: Instant) -> bool {
         match self.quiet_since {
-            Some(at) => now.duration_since(at) >= QUIET_LIMIT,
+            Some(at) => now.duration_since(at) >= self.quiet_limit,
             None => !self.sounding(),
         }
     }
@@ -762,7 +764,7 @@ impl App {
         }
         let mut wait = QUIET_TICK;
         if let Some(at) = self.quiet_since {
-            wait = wait.min(QUIET_LIMIT.saturating_sub(now.duration_since(at)));
+            wait = wait.min(self.quiet_limit.saturating_sub(now.duration_since(at)));
         }
         let player = &self.model.player;
         if player.playback == Playback::Playing && self.visible {

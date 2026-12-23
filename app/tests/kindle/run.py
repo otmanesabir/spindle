@@ -37,6 +37,8 @@ TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-l
          "devcap-get-feature"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
+# The Kindle has about 90 MB left for everything that is not its own. The emulator adds about 25 MB.
+MOST_MEMORY = 65 if PROGRAM.read_bytes()[:2] == b"#!" else 40
 SCRIPT, CODE = "Sign in to Spotify.command", "sign-in-code.txt"
 PAIR, VERIFIER = "sign-in.txt", "v" * 43
 REDIRECT = "http://127.0.0.1:8898/callback"
@@ -141,7 +143,7 @@ class Kindle:
             (self.home / "key-stored").touch()
         self.requests, self.devices, self.api_status = [], [], 200
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
-        self.archive, self.challenge, self.process = b"", None, None
+        self.archive, self.challenge, self.process, self.memory = b"", None, None, 0
         self.code, self.client = "good-code", "client-1"
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -197,7 +199,20 @@ class Kindle:
         self.process = subprocess.Popen(
             [PROGRAM, "run"], env=self.environment, stderr=open(self.root / "errors", "a")
         )
+        threading.Thread(target=self.watch_memory, args=[self.process.pid], daemon=True).start()
         return self
+
+    def watch_memory(self, pid):
+        """Keeps the most memory Spindle has used, in megabytes."""
+        while True:
+            try:
+                status = pathlib.Path(f"/proc/{pid}/status").read_text()
+            except (FileNotFoundError, ProcessLookupError):
+                return
+            if not (most := re.search(r"\nVmHWM:\s+(\d+)", status)):
+                return
+            self.memory = max(self.memory, int(most[1]) // 1024)
+            time.sleep(0.2)
 
     def tap(self, place):
         x, y = place
@@ -740,6 +755,19 @@ def closing_puts_everything_back(kindle):
     assert left.stdout == b"", "helper programs still run"
 
 
+def nobody_listens(kindle, limit=3):
+    """Spindle ends by itself when the music has been quiet for a while and nobody is looking."""
+    kindle.set("BTstate", "0")
+    kindle.environment["SPINDLE_TEST_QUIET"] = str(limit)
+    playing(kindle)
+    kindle.tap(CLOSE)
+    wait(lambda: set(kindle.picture()) == {0}, "the window to go away")
+    kindle.output(0)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    assert kindle.process.wait(limit + 5) == 0
+    assert kindle.lines("BTstate") == ["0"]
+
+
 def without_player(kindle):
     (kindle.player / "soloist").unlink()
     kindle.archive = offered_player(kindle)
@@ -1148,7 +1176,9 @@ def check(scenario):
     kindle, began = Kindle(signed_in=scenario not in FRESH), time.time()
     try:
         scenario(kindle)
-        print(f"ok    {scenario.__name__} ({time.time() - began:.1f} s)", flush=True)
+        assert kindle.memory <= MOST_MEMORY, f"used {kindle.memory} MB of memory"
+        took = f"{time.time() - began:.1f} s, {kindle.memory} MB"
+        print(f"ok    {scenario.__name__} ({took})", flush=True)
         kindle.close()
         shutil.rmtree(kindle.root)
         return True

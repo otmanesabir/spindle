@@ -31,6 +31,8 @@ BUGS = [
     ("app/src/audio.rs", "Some(sink) if sink.since.elapsed() >= LASTING => failures = 0,", "Some(_) => failures = 0,", "sound_system_fails"),
     ("app/src/kindle.rs", "is_some_and(|rules| {\n        !rules", "is_none_or(|rules| {\n        !rules", "killed_spindle_leaves_nothing_behind"),
     ("app/src/run.rs", "settings::erase(&file)?;", "", "first_start"),
+    ("app/src/run.rs", "                    if !self.perform(effects) {\n                        return Ok(());\n                    }\n                    continue;", "                    let _ = self.perform(effects);\n                    continue;", "nobody_listens"),
+    ("app/src/jpeg.rs", "                    0 => component.blocks", "                    0 | 1 => component.blocks", "unit"),
     ("app/src/control.rs", "            setsid();\n", "", "music_goes_on_while_reading"),
     ("app/src/main.rs", "    restore(folder)\n}\n\nfn main", "    Ok(())\n}\n\nfn main", "music_goes_on_while_reading"),
     # The same mistakes as in the models, made in the program.

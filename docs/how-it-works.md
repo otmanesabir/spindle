@@ -44,7 +44,7 @@ private part of the Kindle. So the installer writes the key before the package, 
 deletes it: a package without a key means that it was taken.
 
 **Little work, seldom.** Paused, Spindle does nothing until something happens. Playing, it wakes up
-about 45 times a second, only to pass on sound, and starts no programs. Spotify's player wakes up
+about 52 times a second, only to pass on sound, and starts no programs. Spotify's player wakes up
 over 100 times a second even when paused, so Spindle ends it after ten quiet minutes out of sight.
 
 **No offline mode.** Spotify's player only has a temporary cache, and its terms forbid keeping

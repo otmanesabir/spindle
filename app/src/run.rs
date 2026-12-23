@@ -152,8 +152,14 @@ pub fn run(places: Places) -> io::Result<()> {
         window,
         shared: shared.clone(),
     };
-    runner.begin();
-    let result = runner.work(&received);
+    #[cfg(debug_assertions)]
+    if let Some(limit) = std::env::var("SPINDLE_TEST_QUIET").ok().and_then(|v| v.parse().ok()) {
+        runner.app.quiet_limit = Duration::from_secs(limit);
+    }
+    let result = match runner.begin() {
+        true => runner.work(&received),
+        false => Ok(()),
+    };
     drop(watcher);
     if let Some(engine) = shared.engine.lock().unwrap().take() {
         engine.stop();
@@ -183,7 +189,7 @@ struct Runner {
 }
 
 impl Runner {
-    fn begin(&mut self) {
+    fn begin(&mut self) -> bool {
         let shared = self.shared.clone();
         self.device.run(move || {
             let output = kindle::output();
@@ -194,7 +200,7 @@ impl Runner {
                 listen(&shared);
             }
         });
-        self.perform(vec![Effect::SetUp]);
+        self.perform(vec![Effect::SetUp])
     }
 
     fn work(&mut self, received: &Receiver<Message>) -> io::Result<()> {
@@ -207,7 +213,9 @@ impl Runner {
                 Some(Err(RecvTimeoutError::Timeout)) => {
                     self.check_device();
                     let effects = self.app.tick(Instant::now());
-                    self.perform(effects);
+                    if !self.perform(effects) {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Some(Err(error)) => return Err(io::Error::other(error)),
@@ -335,6 +343,7 @@ impl Runner {
     }
 
     /// Returns false when it is time to stop.
+    #[must_use]
     fn perform(&mut self, effects: Vec<Effect>) -> bool {
         for effect in effects {
             let shared = self.shared.clone();

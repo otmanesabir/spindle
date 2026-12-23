@@ -4,7 +4,9 @@ use crate::font::{Font, Glyph};
 use crate::jpeg::Image;
 use crate::raster::{Mask, Raster, point};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs::File;
+use std::os::fd::AsRawFd;
+use std::path::{Path, PathBuf};
 
 pub const BLACK: u8 = 0;
 pub const GREY: u8 = 0x33;
@@ -64,6 +66,23 @@ pub struct Fonts {
     glyphs: HashMap<(usize, u16, u32), Option<Glyph>>,
 }
 
+/// Fallback fonts are large, so only the parts that are used are brought into memory, and the
+/// Kindle can drop them again. They sit on the system partition, which never changes while it runs.
+fn map(path: &Path) -> Option<&'static [u8]> {
+    unsafe extern "C" {
+        fn mmap(at: *mut u8, size: usize, access: i32, kind: i32, file: i32, from: i64) -> *mut u8;
+    }
+    const READ: i32 = 1;
+    const PRIVATE: i32 = 2;
+    let file = File::open(path).ok()?;
+    let size = usize::try_from(file.metadata().ok()?.len()).ok().filter(|&size| size > 0)?;
+    // SAFETY: a new read-only mapping of an open file, which is never unmapped.
+    unsafe {
+        let start = mmap(std::ptr::null_mut(), size, READ, PRIVATE, file.as_raw_fd(), 0);
+        (start.addr() != usize::MAX).then(|| std::slice::from_raw_parts(start, size))
+    }
+}
+
 impl Fonts {
     pub fn new() -> Self {
         let folder = std::env::var_os("SPINDLE_FONTS").map_or(FONT_FOLDER.into(), PathBuf::from);
@@ -72,16 +91,15 @@ impl Fonts {
             include_bytes!("../assets/Text.ttf"),
             include_bytes!("../assets/Bold.ttf"),
         ];
-        let loaded = bundled.iter().map(|data| Font::new(data.to_vec())).collect();
+        let loaded = bundled.iter().map(|data| Font::new(data)).collect();
         Self { folder, loaded, glyphs: HashMap::new() }
     }
 
-    /// Fallback fonts are large, so each is read the first time something needs it.
+    /// Opens each of the Kindle's fonts the first time something needs it.
     fn load(&mut self, index: usize) -> Option<&Font> {
         while self.loaded.len() <= index {
             let name = DEVICE_FONTS.get(self.loaded.len() - 3)?;
-            let data = std::fs::read(self.folder.join(name)).ok();
-            self.loaded.push(data.and_then(Font::new));
+            self.loaded.push(map(&self.folder.join(name)).and_then(Font::new));
         }
         self.loaded[index].as_ref()
     }
