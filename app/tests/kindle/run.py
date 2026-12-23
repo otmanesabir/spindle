@@ -567,9 +567,10 @@ def appear(port):
     wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
 
 
-def pulled_out(port):
-    port.plug = None
+def pulled_out(port, first=None):
+    port.plug = first
     wait(lambda: not port.loaded(), "Spindle to notice")
+    port.plug = None
 
 
 def usb_c_headphones_are_pulled_out_at_once(kindle):
@@ -578,11 +579,12 @@ def usb_c_headphones_are_pulled_out_at_once(kindle):
     kindle.start()
     looks(port)
     loads_a_song(kindle)
-    for stays in (0, 1.5):
+    # The second time, the sound device is gone before the chip says so.
+    for stays, first in ((0, None), (1.5, "silent")):
         port.plug = "headphones"
         appear(port)
         time.sleep(stays)
-        pulled_out(port)
+        pulled_out(port, first)
         looks(port)
     port.plug = "headphones"
     appear(port)
@@ -590,7 +592,9 @@ def usb_c_headphones_are_pulled_out_at_once(kindle):
     before = kindle.sound()
     kindle.tap(PLAY)
     wait(lambda: kindle.sound() > before + 50_000, "sound on the port")
-    assert "USB-C headphones:" not in (kindle.home / "log.txt").read_text() and not port.wrong
+    log = (kindle.home / "log.txt").read_text()
+    assert "USB-C headphones:" not in log and "USB-C: Powered [08, 05, 28] None, Attached(" in log, log
+    assert not port.wrong
 
 
 def usb_c_headphones_with_a_loose_plug(kindle):
@@ -614,9 +618,10 @@ def a_charger_right_after_the_headphones(kindle):
     port.plug = "charger"
     wait(lambda: kindle.commands()[-1] == "pause", "pause", 3)
     rests(port)
-    port.plug = None
-    wait(lambda: not port.online, "the end of it")
+    # The Kindle may say so before its driver has noticed.
     kindle.event("notCharging")
+    time.sleep(0.8)
+    port.plug = None
     looks(port)
     port.plug = "headphones"
     appear(port)

@@ -78,9 +78,9 @@ Attached(plug) ==
          [] plug = "sound" /\ count + 1 = Settled -> Go("attached", Settled, "none") /\ early' = 0 /\ effects' = {} /\ UNCHANGED port
          [] plug = "sound" /\ count = Settled -> Stay
          [] plug # "sound" /\ count = Settled -> Go("looking", 0, "none") /\ port' = "looks" /\ effects' = {"let go", "tell", "look"} /\ UNCHANGED early
-         [] plug = "empty" /\ count < Settled /\ early + 1 < Early -> Again({"tell"})
-         [] plug = "empty" /\ count < Settled /\ early + 1 >= Early -> LetGo("checking", "silent", {"tell"})
-         [] plug \notin {"sound", "empty"} /\ count < Settled -> LetGo("checking", "silent", {"tell"})
+         [] plug \in {"empty", "powered"} /\ count < Settled /\ early + 1 < Early -> Again({"tell"})
+         [] plug \in {"empty", "powered"} /\ count < Settled /\ early + 1 >= Early -> LetGo("checking", "silent", {"tell"})
+         [] plug \in {"supply", "idle"} /\ count < Settled -> LetGo("checking", "silent", {"tell"})
 
 \* A computer also takes power when it is offered some. With everything put back it shows itself.
 Checking(plug) ==
@@ -189,7 +189,9 @@ Patient == [][
 
 \* Pulled out at once, headphones are looked for again without a word, but not for ever.
 Forgiving == [][
-    LET gone == Poll /\ event' = "empty" /\ (stage = "joining" \/ (stage = "attached" /\ count < Settled))
+    LET gone == /\ Poll
+                /\ \/ stage = "joining" /\ event' = "empty"
+                   \/ stage = "attached" /\ count < Settled /\ event' \in {"empty", "powered"}
     IN  /\ (gone => stage' = IF early < Early - 1 THEN "looking" ELSE "checking")
         /\ (gone /\ stage' = "looking" => early' = early + 1)
         /\ (~gone => early' \in {0, early})

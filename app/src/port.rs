@@ -29,6 +29,7 @@ const CARDS: &str = "/proc/asound/cards";
 const POLL: Duration = Duration::from_secs(1);
 /// How long the port may take to turn around. It normally takes a tenth of a second.
 const TURN: Duration = Duration::from_secs(5);
+const NOTICED: Duration = Duration::from_secs(2);
 const TOOL_LIMIT: Duration = Duration::from_secs(10);
 
 // Registers of the MAX20342. 0x00 to 0x05 are cleared by reading and belong to its driver.
@@ -150,7 +151,8 @@ pub fn next(stage: Stage, plug: Plug) -> (Stage, &'static [Act]) {
         }
         (Attached(..), Plug::Sound) => (Attached(SETTLED, 0), &[]),
         (Attached(SETTLED, _), _) => (Looking(0, 0), &[Act::LetGo, Act::Tell, Act::Look]),
-        (Attached(_, early), Plug::Empty) if early + 1 < EARLY => {
+        // The sound device can be gone before the chip notices.
+        (Attached(_, early), Plug::Empty | Plug::Powered) if early + 1 < EARLY => {
             (Looking(0, early + 1), &[Act::LetGo, Act::Tell, Act::Look])
         }
         (Attached(..), _) => (Checking(0, Trouble::Silent), &[Act::LetGo, Act::Tell]),
@@ -210,13 +212,24 @@ impl Port<'_> {
             };
             let (mut wanted, mut acts) = match ask {
                 Ok(Ask::Check) if idle => continue,
-                Ok(Ask::Check) | Err(RecvTimeoutError::Timeout) => next(stage, plug(stage)),
+                Ok(Ask::Check) | Err(RecvTimeoutError::Timeout) => {
+                    let (plug, chip) = plug(stage);
+                    let step = next(stage, plug);
+                    if !step.1.is_empty() {
+                        note(&format!("USB-C: {plug:?} {chip:02x?} {:?}, {stage:?}", card()));
+                    }
+                    step
+                }
                 Ok(ask) => asked(stage, ask),
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             if idle && acts == [Act::Look] {
                 if !self.allowed() {
                     continue;
+                }
+                // The Kindle may say that a charger is gone before its driver has noticed.
+                if ask == Ok(Ask::Free) {
+                    within(NOTICED, || !supplied());
                 }
                 if busy() {
                     (wanted, acts) = asked(stage, Ask::Busy);
@@ -299,8 +312,11 @@ impl Port<'_> {
 }
 
 fn busy() -> bool {
-    matches!(kindle::output(), Some(Output::Bluetooth | Output::Usb))
-        || Chip::open().is_some_and(|chip| chip.supplied())
+    matches!(kindle::output(), Some(Output::Bluetooth | Output::Usb)) || supplied()
+}
+
+fn supplied() -> bool {
+    Chip::open().is_some_and(|chip| chip.supplied())
 }
 
 // ------------------------------------------------------------------ the port itself
@@ -354,17 +370,18 @@ pub fn card() -> Option<u32> {
     line.split_whitespace().next()?.parse().ok()
 }
 
-fn plug(stage: Stage) -> Plug {
-    let Some(chip) = Chip::open() else { return Plug::Supply };
-    let (Some(supply), Some(battery), Some(mode)) =
-        (chip.read(SUPPLY), chip.read(BATTERY), chip.read(MODE))
+/// Also returns what the chip said, for the log.
+fn plug(stage: Stage) -> (Plug, [u8; 3]) {
+    let chip = Chip::open();
+    let read = |register| chip.as_ref()?.read(register);
+    let (Some(supply), Some(battery), Some(mode)) = (read(SUPPLY), read(BATTERY), read(MODE))
     else {
-        return Plug::Supply;
+        return (Plug::Supply, [0xFF; 3]);
     };
     const SUPPLIED: u8 = 1;
     const ON: u8 = 4;
     const TOO_MUCH: u8 = 0b1010;
-    match mode >> 4 & 7 {
+    let plug = match mode >> 4 & 7 {
         _ if supply & SUPPLIED != 0 => Plug::Supply,
         1 => Plug::Supply,
         2 if matches!(stage, Stage::Joining(..) | Stage::Attached(..)) && card().is_some() => {
@@ -373,7 +390,8 @@ fn plug(stage: Stage) -> Plug {
         2 if battery & ON != 0 && battery & TOO_MUCH == 0 => Plug::Powered,
         2 => Plug::Idle,
         _ => Plug::Empty,
-    }
+    };
+    (plug, [supply, battery, mode])
 }
 
 /// The chip that looks after the port, on its I2C bus.
