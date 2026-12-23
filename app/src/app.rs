@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 const LOW_BATTERY: u8 = 10;
 const EMPTY_BATTERY: u8 = 5;
 const VOLUME_STEP: u8 = 5;
-/// How long after a pause the Kindle may fall asleep.
-const PAUSE_LIMIT: Duration = Duration::from_secs(600);
+/// How long after the last sound the Kindle may fall asleep.
+const QUIET_LIMIT: Duration = Duration::from_secs(600);
 /// How often to look after the Kindle while nobody is looking at the screen.
 const QUIET_TICK: Duration = Duration::from_secs(180);
 /// How long "Play here" may take before a change of device no longer means the owner's tap.
@@ -93,6 +93,7 @@ pub enum Effect {
     Quit,
 }
 
+#[derive(Clone)]
 pub struct App {
     pub model: Model,
     setup: Setup,
@@ -101,7 +102,9 @@ pub struct App {
     active: bool,
     /// When "Play here" was tapped, until this device has taken over.
     taking_over: Option<Instant>,
-    paused_at: Option<Instant>,
+    /// When music was last heard or asked for, unless it plays. Waiting for a lost connection
+    /// counts as quiet, or it would keep the Kindle awake until the battery is empty.
+    quiet_since: Option<Instant>,
     /// When the Kindle was last looked after.
     tended_at: Option<Instant>,
     warned: bool,
@@ -194,7 +197,7 @@ impl App {
             output: None,
             active: false,
             taking_over: None,
-            paused_at: None,
+            quiet_since: None,
             tended_at: None,
             warned: false,
             hidden: false,
@@ -263,6 +266,7 @@ impl App {
             Action::PlayPause => {
                 self.model.message = None;
                 player.playback = Playback::Loading;
+                self.quiet_since = Some(now);
                 vec![Effect::Resume]
             }
             Action::Next => vec![Effect::Next],
@@ -278,9 +282,11 @@ impl App {
                 player.shuffle = !player.shuffle;
                 vec![Effect::Shuffle(player.shuffle)]
             }
+            Action::PlayHere if self.output == Some(Output::Nothing) => self.ask_for_headphones(),
             Action::PlayHere => {
                 self.taking_over = Some(now);
                 player.playback = Playback::Loading;
+                self.quiet_since = Some(now);
                 vec![Effect::Activate]
             }
             Action::Seek(part) => {
@@ -297,6 +303,7 @@ impl App {
                 }
                 self.model.message = None;
                 self.model.player.playback = Playback::Loading;
+                self.quiet_since = Some(now);
                 vec![Effect::Play { collection: collection.uri, track }]
             }
             Action::Retry => match self.model.view.clone() {
@@ -321,6 +328,7 @@ impl App {
             // Music goes on while the owner reads. Closing Spindle when it is quiet ends it.
             Action::Quit if sounding => {
                 self.hidden = true;
+                self.visible = false;
                 self.model.view = View::Playing;
                 vec![Effect::Hide]
             }
@@ -357,7 +365,7 @@ impl App {
         let player = &mut self.model.player;
         player.position = Some(Position { at: player.elapsed(now), when: now });
         player.playback = Playback::Paused;
-        self.paused_at = Some(now);
+        self.quiet_since = Some(now);
         vec![Effect::Pause]
     }
 
@@ -536,12 +544,17 @@ impl App {
         if active {
             player.elsewhere = None;
             let asked = self.taking_over.take();
+            if self.output == Some(Output::Nothing) && self.sounding() {
+                self.say("Connect your headphones first");
+                return self.pause(now);
+            }
             if asked.is_some_and(|at| now.duration_since(at) < TAKEOVER_LIMIT) {
                 return vec![Effect::Resume];
             }
         } else if was && player.track.is_some() {
             player.playback = Playback::Paused;
             player.elsewhere = Some("another device".into());
+            self.quiet_since.get_or_insert(now);
             return vec![Effect::FindActiveDevice];
         }
         Vec::new()
@@ -558,20 +571,19 @@ impl App {
             position.when = now;
         }
         player.playback = playback;
-        match playback {
-            Playback::Playing | Playback::Loading => {
-                self.paused_at = None;
-                if self.output == Some(Output::Nothing) {
-                    self.say("Connect your headphones first");
-                    return self.pause(now);
-                }
-                self.stay_awake(now)
-            }
-            Playback::Paused | Playback::Stopped => {
-                self.paused_at.get_or_insert(now);
-                Vec::new()
-            }
+        if playback == Playback::Playing {
+            self.quiet_since = None;
+        } else {
+            self.quiet_since.get_or_insert(now);
         }
+        if matches!(playback, Playback::Paused | Playback::Stopped) {
+            return Vec::new();
+        }
+        if self.output == Some(Output::Nothing) {
+            self.say("Connect your headphones first");
+            return self.pause(now);
+        }
+        self.stay_awake(now)
     }
 
     fn track(&mut self, track: Option<Track>, now: Instant) -> Vec<Effect> {
@@ -604,8 +616,8 @@ impl App {
     }
 
     fn may_sleep(&self, now: Instant) -> bool {
-        match self.paused_at {
-            Some(at) => now.duration_since(at) >= PAUSE_LIMIT,
+        match self.quiet_since {
+            Some(at) => now.duration_since(at) >= QUIET_LIMIT,
             None => !self.sounding(),
         }
     }
@@ -618,8 +630,14 @@ impl App {
         vec![Effect::StayAwake]
     }
 
+    /// The window has been covered or uncovered. A hidden one stays unseen.
+    pub fn seen(&mut self, visible: bool) {
+        self.visible = visible && !self.hidden;
+    }
+
     pub fn show_again(&mut self) -> Vec<Effect> {
         self.hidden = false;
+        self.visible = true;
         vec![Effect::ComeForward]
     }
 
@@ -640,8 +658,8 @@ impl App {
             return self.hidden.then_some(Duration::ZERO);
         }
         let mut wait = QUIET_TICK;
-        if let Some(at) = self.paused_at {
-            wait = wait.min(PAUSE_LIMIT.saturating_sub(now.duration_since(at)));
+        if let Some(at) = self.quiet_since {
+            wait = wait.min(QUIET_LIMIT.saturating_sub(now.duration_since(at)));
         }
         let player = &self.model.player;
         if player.playback == Playback::Playing && self.visible && !self.hidden {
@@ -739,6 +757,19 @@ mod tests {
         assert_eq!(app.handle(sleeping(), paused + seconds(599)), [Effect::StayAwake]);
         assert_eq!(app.handle(sleeping(), paused + seconds(600)), []);
         assert_eq!(app.next_tick(paused + seconds(600)), None);
+    }
+
+    #[test]
+    fn waiting_for_a_lost_connection_does_not_empty_the_battery() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        app.handle(Event::Engine(E::Playback(Playback::Loading)), now);
+        let sleeping = || Event::Kindle(kindle::Event::Sleeping);
+        assert_eq!(app.handle(sleeping(), now + seconds(599)), [Effect::StayAwake]);
+        assert_eq!(app.handle(sleeping(), now + seconds(600)), []);
+        assert_eq!(app.act(Action::PlayPause, now + seconds(700)), [Effect::Pause]);
+        assert_eq!(app.act(Action::PlayPause, now + seconds(1500)), [Effect::Resume]);
+        assert_eq!(app.handle(sleeping(), now + seconds(1501)), [Effect::StayAwake]);
     }
 
     #[test]
@@ -879,3 +910,7 @@ mod tests {
         assert!(app.next_tick(now + seconds(60)).unwrap() >= seconds(1));
     }
 }
+
+#[cfg(test)]
+#[path = "explore.rs"]
+mod explore;

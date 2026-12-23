@@ -249,7 +249,7 @@ impl Runner {
                 Vec::new()
             }
             Message::Window(x11::Event::Visible(visible)) => {
-                self.app.visible = visible;
+                self.app.seen(visible);
                 Vec::new()
             }
             Message::Window(x11::Event::Press(x, y)) => {
@@ -363,7 +363,6 @@ impl Runner {
                 }
                 Effect::Hide => {
                     let _ = self.window.hide();
-                    self.app.visible = false;
                     self.askers.clear();
                 }
                 Effect::ComeForward => {

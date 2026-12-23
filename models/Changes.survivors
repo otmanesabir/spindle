@@ -1,0 +1,2 @@
+# The file then lists too much. The next start undoes it once more, which changes nothing.
+/\ disk' = known  ==>  /\ disk' = disk

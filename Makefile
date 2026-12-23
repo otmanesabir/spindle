@@ -5,9 +5,9 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit bridge bridge-arm kindle kindle-arm package installer planted
+.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted
 
-verify: lint unit bridge bridge-arm kindle kindle-arm installer
+verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 
 lint:
 	cargo fmt --check
@@ -16,6 +16,17 @@ lint:
 
 unit:
 	cargo test -q
+
+# Checks the TLA+ models, compares them with the program, and breaks them in every way it knows.
+# check.py refuses a checker with an unexpected checksum.
+TLA := target/tla2tools-1.8.0.jar
+$(TLA):
+	@mkdir -p target
+	curl -sSfL -o $@.new https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+	mv $@.new $@
+
+models: $(TLA)
+	python3 models/check.py $(TLA)
 
 bridge:
 	cargo build -q --release -p spindle-bridge

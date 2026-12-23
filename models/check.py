@@ -7,6 +7,9 @@ A model is NAME.tla with NAME.cfg. A mutation changes one line between BEGIN ACT
 which hold what Spindle does. What happens to it, such as being killed, belongs after END ACTIONS.
 It has to violate a property or leave the state graph exactly as it was. Any other survivor must be
 listed in NAME.survivors with the reason it is harmless.
+
+Models of app/src/app.rs are also compared with the program itself, step by step: explore.rs walks
+through everything the real code can do.
 """
 
 import concurrent.futures
@@ -22,10 +25,12 @@ import tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 JAR_SHA256 = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
 LIMIT = 120
+LABEL = r'^(-?\d+) \[label="((?:[^"\\]|\\.)*)"'
+EXPLORED = HERE.parent / "app/src/explore.rs"
 
 
 def tlc(jar, folder, name, *options, workers="1"):
-    command = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xshare:auto", "-Xmx2g", "-cp", jar, "tlc2.TLC", "-workers", workers,
+    command = ["java", "-XX:+UseSerialGC", "-XX:TieredStopAtLevel=1", "-Xshare:auto", "-Xmx1g", "-cp", jar, "tlc2.TLC", "-workers", workers,
                "-noGenerateSpecTE", "-metadir", folder / "states", *options, name]
     try:
         done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=LIMIT)
@@ -65,24 +70,36 @@ def idle(output):
 
 # Each entry turns a line into changed versions of itself.
 def drop_condition(line):
-    if re.match(r"\s*/\\ ", line) and "'" not in line and "UNCHANGED" not in line:
+    if re.match(r"\s*/\\ (?!IF )", line) and "'" not in line and "UNCHANGED" not in line:
         yield re.sub(r"/\\ .*", r"/\\ TRUE", line)
 
 
 def negate_condition(line):
-    found = re.match(r"(\s*/\\ )(.*)$", line)
+    found = re.match(r"(\s*/\\ )(?!IF )(.*)$", line)
     if found and balanced(found[2]) and "'" not in line and "UNCHANGED" not in line:
         yield f"{found[1]}~({found[2]})"
 
 
 def forget_change(line):
-    found = re.match(r"(\s*(?:/\\|\\/|THEN|ELSE)? *)(\w+)' = (.*)$", line)
-    if found and balanced(found[3]):
-        yield f"{found[1]}{found[2]}' = {found[2]}"
+    """Works on each part of a line that does several things."""
+    parts = re.split(r"( /\\ | THEN | ELSE )", line)
+    for i, part in enumerate(parts):
+        found = re.match(r"(\s*(?:/\\|\\/|THEN|ELSE)? *(?:/\\ )?)(\w+)' (?:=|\\in) (.*)$", part)
+        if found and balanced(found[3]):
+            yield "".join(parts[:i] + [f"{found[1]}{found[2]}' = {found[2]}"] + parts[i + 1:])
 
 
-def swap(old, new):
+def change_choice(line):
+    found = re.match(r"(.*\bIF )(.*?)( THEN .*)?$", line)
+    if found and "'" not in found[2] and balanced(found[2] + " "):
+        for choice in ("TRUE", "FALSE", f"~({found[2]})"):
+            yield found[1] + choice + (found[3] or "")
+
+
+def swap(old, new, everywhere=True):
     def change(line):
+        if not everywhere and ("'" in line or "UNCHANGED" in line):
+            return
         for found in re.finditer(old, line):
             yield line[:found.start()] + new + line[found.end():]
     return change
@@ -97,12 +114,13 @@ MUTATIONS = {
     "drop condition": drop_condition,
     "negate condition": negate_condition,
     "forget change": forget_change,
+    "change choice": change_choice,
     "true to false": swap(r"\bTRUE\b", "FALSE"),
     "false to true": swap(r"\bFALSE\b", "TRUE"),
     "equal to different": swap(r"(?<![:<>=/|'])(?<!' )=(?![>=])", "#"),
     "different to equal": swap(r"#", "="),
-    "and to or": swap(r"(?<=\S )/\\(?= )", "\\/"),
-    "or to and": swap(r"(?<=\S )\\/(?= )", "/\\"),
+    "and to or": swap(r"(?<=\S )/\\(?= )", "\\/", False),
+    "or to and": swap(r"(?<=\S )\\/(?= )", "/\\", False),
     "less to at most": swap(r"(?<= )<(?= )", "<="),
     "at least to more": swap(r"(?<= )>=(?= )", ">"),
     "add nothing": swap(r"\+ 1\b", "+ 0"),
@@ -131,10 +149,40 @@ def graph(jar, folder, name):
     """A fingerprint of every state and step, to recognise mutations that change nothing."""
     code, _ = tlc(jar, folder, name, "-dump", "dot,actionlabels", "graph.dot")
     text = (folder / "graph.dot").read_text() if (folder / "graph.dot").exists() else ""
-    labels = dict(re.findall(r'^(-?\d+) \[label="(.*?)"', text, re.M))
-    steps = {(labels.get(a), labels.get(b)) for a, b in re.findall(r"^(-?\d+) -> (-?\d+)", text, re.M)}
+    labels = dict(re.findall(LABEL, text, re.M))
+    steps = {(labels.get(a), labels.get(b)) for a, b in re.findall(r"^(-?\d+) -> (-?\d+)", text, re.M)
+             if a != b}
     whole = sorted(labels.values()) + sorted(map(str, steps))
     return code, hashlib.sha256("\n".join(whole).encode()).hexdigest()
+
+
+def steps(jar, folder, name):
+    """Every step as (state before, event, effects, state after)."""
+    tlc(jar, folder, name, "-dump", "dot,actionlabels", "graph.dot")
+    text = (folder / "graph.dot").read_text()
+
+    def read(label):
+        pairs = re.findall(r"(\w+) = (.*?)(?:\\n|$)", label.replace('\\"', ""))
+        state = {key: value.lower() for key, value in pairs}
+        effects = ",".join(sorted(re.findall(r"[a-z][a-z ]*", state.pop("effects"))))
+        event = state.pop("event")
+        return " ".join(f"{k}={v}" for k, v in sorted(state.items())), event, effects
+
+    nodes = {n: read(label) for n, label in re.findall(LABEL, text, re.M)}
+    edges = re.findall(r"^(-?\d+) -> (-?\d+)", text, re.M)
+    return {(nodes[a][0], nodes[b][1], nodes[b][2], nodes[b][0]) for a, b in edges}
+
+
+def compare(jar, name, folder):
+    """Whether the program takes exactly the steps of the model."""
+    program = subprocess.run(
+        ["cargo", "test", "-q", "-p", "spindle", f"explore_{name.lower()}", "--", "--nocapture",
+         "--ignored"], cwd=HERE.parent, capture_output=True, text=True).stdout
+    taken = {tuple(line[5:].split("|")) for line in program.splitlines() if line.startswith("step ")}
+    known = steps(jar, folder, name)
+    only = [("only the program", taken - known), ("only the model", known - taken)]
+    return len(taken), [f"{who} does this: {' | '.join(step)}" for who, found in only
+                        for step in sorted(found)[:6]]
 
 
 def judge(jar, name, folder, original, mutant):
@@ -166,7 +214,7 @@ def main():
     names = arguments[1:] or sorted(p.stem for p in HERE.glob("*.cfg"))
     failed = False
     root = pathlib.Path(tempfile.mkdtemp(prefix="spindle-models-"))
-    with concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 8) // 2)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 8) * 3 // 4)) as pool:
         for name in names:
             (generated, distinct), problems = check(jar, name, root / name)
             print(f"{name}: {distinct} states, {generated} steps, "
@@ -174,6 +222,11 @@ def main():
             for problem in problems:
                 failed = True
                 print("  " + problem.replace("\n", "\n  "))
+            if not problems and f"explore_{name.lower()}" in EXPLORED.read_text():
+                count, problems = compare(jar, name, root / name)
+                print(f"  the program takes the same {count} steps" if not problems else
+                      "  the program differs:\n    " + "\n    ".join(problems), flush=True)
+                failed |= bool(problems)
             if problems or "--models-only" in sys.argv:
                 continue
             original = graph(jar, root / name, name)[1]
@@ -184,8 +237,8 @@ def main():
             count = {}
             for verdict, where, reason in results:
                 count[verdict] = count.get(verdict, 0) + 1
-                if verdict in ("SURVIVED", "invalid"):
-                    print(f"  {verdict}  {where}  {reason if verdict == 'invalid' else ''}")
+                if verdict == "SURVIVED" or "--all" in sys.argv:
+                    print(f"  {verdict}  {where}  {reason}")
             failed |= "SURVIVED" in count
             print("  " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())), flush=True)
     shutil.rmtree(root)

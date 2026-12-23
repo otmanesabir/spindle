@@ -69,10 +69,10 @@ Undo(t) ==
     /\ UNCHANGED <<disk, step, thing>>
 
 \* A service that does not answer leaves the change where it was. The program goes on, and what
-\* is still in `known` stays in the file. Not being able to shorten the file is harmless.
+\* is still in `known` stays in the file.
 Forget ==
     /\ step = "undo"
-    /\ disk' \in {known, disk}
+    /\ disk' = known
     /\ step' = "forget"
     /\ UNCHANGED <<made, known, thing>>
 
@@ -82,6 +82,12 @@ GoOn ==
     /\ UNCHANGED <<made, disk, known, thing>>
 
 \* END ACTIONS
+
+\* The disk is full: the file keeps more than is still in effect, which is harmless.
+ForgetFails ==
+    /\ step = "undo"
+    /\ step' = "forget"
+    /\ UNCHANGED <<made, disk, known, thing>>
 
 Killed ==
     /\ step # "off"
@@ -96,7 +102,7 @@ Restarted ==
 
 
 Next ==
-    \/ Start \/ Write \/ WriteFails \/ Make \/ Finish \/ Forget \/ GoOn \/ Killed \/ Restarted
+    \/ Start \/ Write \/ WriteFails \/ Make \/ Finish \/ Forget \/ ForgetFails \/ GoOn \/ Killed \/ Restarted
     \/ \E t \in Things: Want(t) \/ Undo(t)
 
 \* The guard, or the next start, always gets to run, the owner closes Spindle at some point, and
@@ -126,6 +132,12 @@ Tried == [][step = "forget" => made \subseteq known]_vars
 \* What was put back is no longer something to put back.
 Clearing == \A t \in Things: step = "undo" /\ t \in made \ made' => t \notin known' \/ step' = "off"
 Cleared == [][Clearing]_vars
+
+\* Only what Spindle changed is put back, and a running program is not started again.
+OnlyOwn == [][
+    /\ (step = "undo" /\ step' = "undo" => made \ made' \subseteq known)
+    /\ (step \notin {"off", "idle", "undo"} => step' # "undo")
+    /\ (step = "undo" /\ disk' # disk => step' = "forget")]_vars
 
 \* The file is only ever shortened once the change itself is gone.
 NeverForgottenEarly == [][\A t \in disk \ disk': t \notin made']_vars
