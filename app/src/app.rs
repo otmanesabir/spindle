@@ -2,7 +2,7 @@
 
 use crate::engine;
 use crate::jpeg::Image;
-use crate::kindle;
+use crate::kindle::{self, Output};
 use crate::model::*;
 use crate::oauth::Failure;
 use std::rc::Rc;
@@ -13,10 +13,15 @@ const EMPTY_BATTERY: u8 = 5;
 const VOLUME_STEP: u8 = 5;
 /// How long after a pause the Kindle may fall asleep.
 const PAUSE_LIMIT: Duration = Duration::from_secs(600);
-const STAY_AWAKE_EVERY: Duration = Duration::from_secs(240);
+/// How often to look after the Kindle while nobody is looking at the screen.
+const QUIET_TICK: Duration = Duration::from_secs(180);
+/// How long "Play here" may take before a change of device no longer means the owner's tap.
+const TAKEOVER_LIMIT: Duration = Duration::from_secs(30);
 const SHELF_AGE: Duration = Duration::from_secs(600);
 /// How often the progress line moves.
 const TICK: Duration = Duration::from_secs(10);
+/// A song that has reached its end sits just before a step, so the next one can be very near.
+const SHORTEST_TICK: Duration = Duration::from_secs(1);
 
 /// What still has to happen before music can play.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +35,10 @@ pub enum Setup {
     Starting,
     Pairing,
     SignIn,
+    /// Spotify's player ended several times in a row.
+    Broken,
+    /// A computer is using the drive.
+    Computer,
     Done,
 }
 
@@ -68,6 +77,10 @@ pub enum Effect {
     LoadArtwork(String),
     FindActiveDevice,
     StayAwake,
+    /// Switches Bluetooth on, so that headphones can connect.
+    Listen,
+    /// Ends Spotify's player, so that nothing uses the drive while a computer does.
+    Release,
     /// Puts Spindle in front of everything else.
     ComeForward,
     Hide,
@@ -83,14 +96,18 @@ pub enum Effect {
 pub struct App {
     pub model: Model,
     setup: Setup,
-    headphones: Option<bool>,
+    /// Where sound goes, once the Kindle has said so.
+    output: Option<Output>,
     active: bool,
-    /// Set by "Play here" until this device has taken over.
-    taking_over: bool,
+    /// When "Play here" was tapped, until this device has taken over.
+    taking_over: Option<Instant>,
     paused_at: Option<Instant>,
-    awake_at: Option<Instant>,
+    /// When the Kindle was last looked after.
+    tended_at: Option<Instant>,
     warned: bool,
     hidden: bool,
+    /// Whether the owner can see the window at all.
+    pub visible: bool,
     shelves: [Option<(Instant, Vec<Collection>)>; 3],
 }
 
@@ -139,6 +156,17 @@ fn setup_view(setup: &Setup) -> View {
              the devices icon and choose Spindle. You only do this once.",
             None,
         ),
+        Setup::Computer => notice(
+            "Connected to a computer",
+            "Music needs the drive your computer is using. Spindle goes on when you eject the \
+             Kindle.",
+            None,
+        ),
+        Setup::Broken => notice(
+            "Spotify’s player keeps stopping",
+            "Try again, or save a report to see what happened.",
+            Some(("Save a report", Action::SaveReport)),
+        ),
         Setup::SignIn => notice(
             "Sign in to see your library",
             "Spotify’s sign-in page opens in the Kindle browser. When it says Spindle is \
@@ -163,13 +191,14 @@ impl App {
         Self {
             model,
             setup: Setup::Starting,
-            headphones: None,
+            output: None,
             active: false,
-            taking_over: false,
+            taking_over: None,
             paused_at: None,
-            awake_at: None,
+            tended_at: None,
             warned: false,
             hidden: false,
+            visible: true,
             shelves: [None, None, None],
         }
     }
@@ -230,17 +259,12 @@ impl App {
         let player = &mut self.model.player;
         match action {
             Action::PlayPause if sounding => self.pause(now),
-            Action::PlayPause => match self.headphones {
-                Some(false) => {
-                    self.say("Connect your headphones first");
-                    Vec::new()
-                }
-                _ => {
-                    self.model.message = None;
-                    self.model.player.playback = Playback::Loading;
-                    vec![Effect::Resume]
-                }
-            },
+            Action::PlayPause if self.output == Some(Output::Nothing) => self.ask_for_headphones(),
+            Action::PlayPause => {
+                self.model.message = None;
+                player.playback = Playback::Loading;
+                vec![Effect::Resume]
+            }
             Action::Next => vec![Effect::Next],
             Action::Previous => vec![Effect::Previous],
             Action::Louder | Action::Quieter => {
@@ -255,7 +279,7 @@ impl App {
                 vec![Effect::Shuffle(player.shuffle)]
             }
             Action::PlayHere => {
-                self.taking_over = true;
+                self.taking_over = Some(now);
                 player.playback = Playback::Loading;
                 vec![Effect::Activate]
             }
@@ -268,9 +292,8 @@ impl App {
             Action::Show(view) => self.show(view, now),
             Action::Play { collection, track } => {
                 self.model.view = View::Playing;
-                if self.headphones == Some(false) {
-                    self.say("Connect your headphones first");
-                    return Vec::new();
+                if self.output == Some(Output::Nothing) {
+                    return self.ask_for_headphones();
                 }
                 self.model.message = None;
                 self.model.player.playback = Playback::Loading;
@@ -305,6 +328,31 @@ impl App {
         }
     }
 
+    fn ask_for_headphones(&mut self) -> Vec<Effect> {
+        self.say("Connect your headphones first");
+        vec![Effect::Listen]
+    }
+
+    /// Sound never moves to other headphones by surprise: it stops until the owner presses play.
+    fn output(&mut self, output: Output, now: Instant) -> Vec<Effect> {
+        let before = self.output.replace(output);
+        if before == Some(output) {
+            return Vec::new();
+        }
+        let moved = before.is_some_and(|before| before != Output::Nothing);
+        let stopped = moved && self.sounding();
+        match output {
+            Output::Nothing if moved => self.say("Headphones disconnected"),
+            Output::Usb if stopped => self.say("Now using the USB-C headphones. Press play."),
+            Output::Bluetooth if stopped => self.say("Now using Bluetooth. Press play."),
+            _ => self.model.message = None,
+        }
+        if stopped || (output == Output::Nothing && self.sounding()) {
+            return self.pause(now);
+        }
+        Vec::new()
+    }
+
     fn pause(&mut self, now: Instant) -> Vec<Effect> {
         let player = &mut self.model.player;
         player.position = Some(Position { at: player.elapsed(now), when: now });
@@ -317,14 +365,22 @@ impl App {
         match event {
             Event::Setup(setup) => self.enter(setup, now),
             Event::Engine(event) => self.engine(event, now),
-            Event::Kindle(kindle::Event::Headphones(connected)) => {
-                self.headphones = Some(connected);
-                if connected {
-                    self.model.message = None;
+            Event::Kindle(kindle::Event::Output(output)) => self.output(output, now),
+            Event::Kindle(kindle::Event::Computer(true)) => {
+                let mut effects = self.enter(Setup::Computer, now);
+                self.model.player.playback = Playback::Stopped;
+                self.active = false;
+                effects.push(Effect::Release);
+                effects
+            }
+            // This also goes on by itself once `setup.txt` has been filled in.
+            Event::Kindle(kindle::Event::Computer(false)) => {
+                if !matches!(self.setup, Setup::Computer | Setup::Keys) {
                     return Vec::new();
                 }
-                self.say("Headphones disconnected");
-                if self.sounding() { self.pause(now) } else { Vec::new() }
+                let mut effects = self.enter(Setup::Starting, now);
+                effects.push(Effect::SetUp);
+                effects
             }
             Event::Kindle(kindle::Event::Sleeping) => self.stay_awake(now),
             Event::NoSound => {
@@ -428,7 +484,11 @@ impl App {
 
     fn engine(&mut self, event: engine::Event, now: Instant) -> Vec<Effect> {
         match event {
-            engine::Event::Account { paired: false, .. } => self.enter(Setup::Pairing, now),
+            // Every start of the player listens on another port, so ask for it each time.
+            engine::Event::Account { paired: false, .. } => match self.enter(Setup::Pairing, now) {
+                effects if effects.is_empty() => vec![Effect::Pairing(true)],
+                effects => effects,
+            },
             engine::Event::Account { paired: true, active } => {
                 let mut effects = self.active(active, now);
                 if matches!(self.setup, Setup::Starting | Setup::Pairing) {
@@ -452,6 +512,7 @@ impl App {
                 Vec::new()
             }
             engine::Event::Refused(_) => {
+                self.taking_over = None;
                 if self.model.player.playback == Playback::Loading {
                     self.model.player.playback = Playback::Paused;
                     self.say("Spotify couldn’t do that. Try again.");
@@ -464,23 +525,18 @@ impl App {
             }
             engine::Event::Broken => {
                 self.model.player.playback = Playback::Stopped;
-                self.setup = Setup::Starting;
-                self.model.view = notice(
-                    "Spotify’s player keeps stopping",
-                    "Try again, or save a report to see what happened.",
-                    Some(("Save a report", Action::SaveReport)),
-                );
-                Vec::new()
+                self.enter(Setup::Broken, now)
             }
         }
     }
 
-    fn active(&mut self, active: bool, _now: Instant) -> Vec<Effect> {
+    fn active(&mut self, active: bool, now: Instant) -> Vec<Effect> {
         let was = std::mem::replace(&mut self.active, active);
         let player = &mut self.model.player;
         if active {
             player.elsewhere = None;
-            if std::mem::take(&mut self.taking_over) {
+            let asked = self.taking_over.take();
+            if asked.is_some_and(|at| now.duration_since(at) < TAKEOVER_LIMIT) {
                 return vec![Effect::Resume];
             }
         } else if was && player.track.is_some() {
@@ -505,7 +561,7 @@ impl App {
         match playback {
             Playback::Playing | Playback::Loading => {
                 self.paused_at = None;
-                if self.headphones == Some(false) {
+                if self.output == Some(Output::Nothing) {
                     self.say("Connect your headphones first");
                     return self.pause(now);
                 }
@@ -558,7 +614,7 @@ impl App {
         if self.may_sleep(now) {
             return Vec::new();
         }
-        self.awake_at = Some(now);
+        self.tended_at = Some(now);
         vec![Effect::StayAwake]
     }
 
@@ -572,23 +628,28 @@ impl App {
         if self.hidden && self.may_sleep(now) {
             return vec![Effect::Quit];
         }
-        match self.awake_at {
-            Some(at) if now.duration_since(at) < STAY_AWAKE_EVERY => Vec::new(),
+        match self.tended_at {
+            Some(at) if now.duration_since(at) < QUIET_TICK => Vec::new(),
             _ => self.stay_awake(now),
         }
     }
 
     /// When the screen or the Kindle next needs attention without anything having happened.
     pub fn next_tick(&self, now: Instant) -> Option<Duration> {
-        if self.model.player.playback == Playback::Playing {
-            let into = self.model.player.elapsed(now).as_millis() % TICK.as_millis();
-            return Some(TICK - Duration::from_millis(into as u64) + Duration::from_millis(5));
+        if self.may_sleep(now) {
+            return self.hidden.then_some(Duration::ZERO);
         }
-        let left = self.paused_at.map(|at| PAUSE_LIMIT.saturating_sub(now.duration_since(at)));
-        match self.may_sleep(now) {
-            true => self.hidden.then_some(Duration::ZERO),
-            false => Some(left.unwrap_or(STAY_AWAKE_EVERY).min(STAY_AWAKE_EVERY)),
+        let mut wait = QUIET_TICK;
+        if let Some(at) = self.paused_at {
+            wait = wait.min(PAUSE_LIMIT.saturating_sub(now.duration_since(at)));
         }
+        let player = &self.model.player;
+        if player.playback == Playback::Playing && self.visible && !self.hidden {
+            let into = player.elapsed(now).as_millis() % TICK.as_millis();
+            let next = TICK - Duration::from_millis(into as u64) + Duration::from_millis(5);
+            wait = wait.min(next.max(SHORTEST_TICK));
+        }
+        Some(wait)
     }
 }
 
@@ -610,10 +671,14 @@ mod tests {
     fn playing(now: Instant) -> App {
         let mut app = App::new();
         app.handle(Event::Engine(E::Account { paired: true, active: true }), now);
-        app.handle(Event::Kindle(kindle::Event::Headphones(true)), now);
+        app.handle(output(Output::Bluetooth), now);
         app.handle(Event::Engine(E::Track(Some(song("a")))), now);
         app.handle(Event::Engine(E::Playback(Playback::Playing)), now);
         app
+    }
+
+    fn output(output: Output) -> Event {
+        Event::Kindle(kindle::Event::Output(output))
     }
 
     fn seconds(count: u64) -> Duration {
@@ -624,14 +689,40 @@ mod tests {
     fn losing_headphones_pauses_and_never_restarts_by_itself() {
         let now = Instant::now();
         let mut app = playing(now);
-        let headphones = |connected| Event::Kindle(kindle::Event::Headphones(connected));
-        assert_eq!(app.handle(headphones(false), now), [Effect::Pause]);
+        assert_eq!(app.handle(output(Output::Nothing), now), [Effect::Pause]);
         assert_eq!(app.model.message.as_deref(), Some("Headphones disconnected"));
-        assert_eq!(app.act(Action::PlayPause, now), []);
+        assert_eq!(app.act(Action::PlayPause, now), [Effect::Listen]);
         // Starting from a phone must not play into nothing either.
         assert_eq!(app.handle(Event::Engine(E::Playback(Playback::Playing)), now), [Effect::Pause]);
-        assert_eq!(app.handle(headphones(true), now), []);
+        assert_eq!(app.handle(output(Output::Bluetooth), now), []);
         assert_eq!(app.act(Action::PlayPause, now), [Effect::Resume]);
+    }
+
+    #[test]
+    fn sound_never_moves_to_other_headphones_by_surprise() {
+        let now = Instant::now();
+        for (first, second) in [(Output::Usb, Output::Bluetooth), (Output::Bluetooth, Output::Usb)]
+        {
+            let mut app = playing(now);
+            app.output = Some(first);
+            assert_eq!(app.handle(output(first), now), [], "nothing changed");
+            assert_eq!(app.handle(output(second), now), [Effect::Pause]);
+            assert!(app.model.message.is_some());
+            assert_eq!(app.act(Action::PlayPause, now), [Effect::Resume]);
+        }
+    }
+
+    #[test]
+    fn a_connected_computer_gets_the_drive_and_music_returns_afterwards() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        let computer = |connected| Event::Kindle(kindle::Event::Computer(connected));
+        assert_eq!(app.handle(computer(false), now), []);
+        assert_eq!(app.handle(computer(true), now), [Effect::Release]);
+        assert!(!app.sounding());
+        assert_eq!(app.handle(computer(false), now), [Effect::SetUp]);
+        app.handle(Event::Setup(Setup::Keys), now);
+        assert_eq!(app.handle(computer(false), now), [Effect::SetUp]);
     }
 
     #[test]
@@ -641,7 +732,7 @@ mod tests {
         let sleeping = || Event::Kindle(kindle::Event::Sleeping);
         assert_eq!(app.handle(sleeping(), now + seconds(9000)), [Effect::StayAwake]);
         assert_eq!(app.tick(now + seconds(9001)), []);
-        assert_eq!(app.tick(now + seconds(9240)), [Effect::StayAwake]);
+        assert_eq!(app.tick(now + seconds(9180)), [Effect::StayAwake]);
         let paused = now + seconds(9300);
         app.act(Action::PlayPause, paused);
         app.handle(Event::Engine(E::Playback(Playback::Paused)), paused + seconds(1));
@@ -657,8 +748,7 @@ mod tests {
         assert_eq!(app.act(Action::Quit, now), [Effect::Hide]);
         assert_eq!(app.show_again(), [Effect::ComeForward]);
         app.act(Action::Quit, now);
-        let headphones = Event::Kindle(kindle::Event::Headphones(false));
-        assert_eq!(app.handle(headphones, now), [Effect::Pause]);
+        assert_eq!(app.handle(output(Output::Nothing), now), [Effect::Pause]);
         assert_eq!(app.next_tick(now + seconds(500)), Some(seconds(100)));
         assert_ne!(app.tick(now + seconds(599)), [Effect::Quit]);
         assert_eq!(app.tick(now + seconds(600)), [Effect::Quit]);
@@ -692,6 +782,10 @@ mod tests {
         assert_eq!(app.handle(Event::Engine(E::Active(true)), now), [Effect::Resume]);
         assert_eq!(app.model.player.elsewhere, None);
         assert_eq!(app.handle(Event::Engine(E::Active(true)), now), []);
+        // Being chosen on a phone much later is not an answer to that tap.
+        app.handle(Event::Engine(E::Active(false)), now);
+        app.act(Action::PlayHere, now);
+        assert_eq!(app.handle(Event::Engine(E::Active(true)), now + seconds(31)), []);
     }
 
     #[test]
@@ -761,9 +855,12 @@ mod tests {
         let mut app = App::new();
         let account = |paired| Event::Engine(E::Account { paired, active: false });
         assert_eq!(app.handle(account(false), now), [Effect::Pairing(true)]);
-        assert_eq!(app.handle(account(false), now), []);
+        assert_eq!(app.handle(account(false), now), [Effect::Pairing(true)], "a new port");
         let done = [Effect::LoadShelf(Shelf::Playlists), Effect::Pairing(false)];
         assert_eq!(app.handle(account(true), now), done);
+        app.handle(account(false), now);
+        let broken = app.handle(Event::Engine(E::Broken), now);
+        assert_eq!(broken, [Effect::Pairing(false)], "left open after giving up");
     }
 
     #[test]
@@ -773,5 +870,12 @@ mod tests {
         app.handle(Event::Engine(E::Position(seconds(13), Playback::Playing)), now);
         let wait = app.next_tick(now).unwrap();
         assert!(wait > seconds(7) && wait < Duration::from_millis(7100), "{wait:?}");
+        // Nobody sees the progress of a hidden window, and a finished song has none.
+        app.visible = false;
+        assert_eq!(app.next_tick(now), Some(QUIET_TICK));
+        app.visible = true;
+        let end = E::Position(Duration::from_millis(199_999), Playback::Playing);
+        app.handle(Event::Engine(end), now);
+        assert!(app.next_tick(now + seconds(60)).unwrap() >= seconds(1));
     }
 }

@@ -1,11 +1,11 @@
 //! Runs Soloist, Spotify's own headless player, and talks to it over its local WebSocket.
 
 use crate::json::Json;
+use crate::kindle::end_with_us;
 use crate::model::{Playback, Track};
 use crate::ws;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -97,22 +97,6 @@ impl Paths {
     }
 }
 
-/// Makes the engine stop with Spindle, even if Spindle is killed.
-fn stop_with_parent(command: &mut Command) {
-    unsafe extern "C" {
-        fn prctl(option: i32, ...) -> i32;
-    }
-    const PR_SET_PDEATHSIG: i32 = 1;
-    const SIGTERM: usize = 15;
-    // SAFETY: prctl is async-signal-safe and this only sets a flag on the new process.
-    unsafe {
-        command.pre_exec(|| match prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        });
-    }
-}
-
 impl Engine {
     pub fn start(paths: Paths, events: Sender<Event>) -> io::Result<Arc<Self>> {
         let engine = Arc::new(Self {
@@ -139,7 +123,7 @@ impl Engine {
             starts.push(Instant::now());
             let _ = self.session(events);
             self.link.lock().unwrap().take();
-            if self.finish() == Some(EXPIRED) {
+            if self.finish() == Some(EXPIRED) && !self.stopping.load(SeqCst) {
                 let _ = events.send(Event::Expired);
                 return;
             }
@@ -166,8 +150,15 @@ impl Engine {
             .arg("-C")
             .arg(&self.paths.cache)
             .env("SPINDLE_AUDIO_SOCKET", &self.paths.socket);
-        stop_with_parent(&mut command);
-        *self.child.lock().unwrap() = Some(command.spawn()?);
+        end_with_us(&mut command);
+        {
+            // Checked under the lock, so nothing can start once `stop` has looked for it.
+            let mut child = self.child.lock().unwrap();
+            if self.stopping.load(SeqCst) {
+                return Ok(());
+            }
+            *child = Some(command.spawn()?);
+        }
         let address = self.address(&port_file)?;
         let (sender, mut receiver) = ws::connect(address)?;
         *self.link.lock().unwrap() = Some(sender);
@@ -204,9 +195,11 @@ impl Engine {
         child.as_mut().is_none_or(|child| !matches!(child.try_wait(), Ok(None)))
     }
 
-    /// Stops the engine if it still runs and returns its exit code.
+    /// Stops the engine if it still runs and returns its exit code. The lock is kept until the
+    /// engine is gone, because two of them must never share a data folder.
     fn finish(&self) -> Option<i32> {
-        let mut child = self.child.lock().unwrap().take()?;
+        let mut slot = self.child.lock().unwrap();
+        let mut child = slot.take()?;
         for _ in 0..10 {
             if let Ok(Some(status)) = child.try_wait() {
                 return status.code();

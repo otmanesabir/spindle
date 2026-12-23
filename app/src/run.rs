@@ -19,7 +19,7 @@ use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -33,6 +33,8 @@ const FLASH: Duration = Duration::from_millis(120);
 
 enum Message {
     App(Event),
+    /// From the player that was started as the given one.
+    Engine(u32, engine::Event),
     Window(x11::Event),
     Control(control::Request),
     Stop,
@@ -74,6 +76,8 @@ struct Shared {
     changes: Mutex<Changes>,
     /// The sign-in page, while one is waiting to be used.
     sign_in: Mutex<Option<String>>,
+    /// Counts the players started, so nothing an earlier one still says is taken for the new one.
+    player: AtomicU32,
     events: Sender<Message>,
 }
 
@@ -120,6 +124,7 @@ pub fn run(places: Places) -> io::Result<()> {
         spotify: Mutex::default(),
         changes: Mutex::new(changes),
         sign_in: Mutex::default(),
+        player: AtomicU32::new(0),
         events: events.clone(),
     });
     let sender = events.clone();
@@ -140,7 +145,6 @@ pub fn run(places: Places) -> io::Result<()> {
         screen: None,
         artwork: None,
         pressed: None,
-        visible: true,
         askers: Vec::new(),
         fonts: Fonts::new(),
         device: Worker::start("device")?,
@@ -170,7 +174,6 @@ struct Runner {
     /// The artwork on screen, to notice when a new song needs a clean redraw.
     artwork: Option<usize>,
     pressed: Option<(Rect, Action)>,
-    visible: bool,
     /// Taps on the Spindle book, which wait for as long as the window is shown.
     askers: Vec<UnixStream>,
     fonts: Fonts,
@@ -185,11 +188,12 @@ impl Runner {
     fn begin(&mut self) {
         let shared = self.shared.clone();
         self.device.run(move || {
-            if let Err(error) = shared.changes.lock().unwrap().switch_bluetooth_on() {
-                note(&format!("could not switch Bluetooth on: {error}"));
+            let output = kindle::output();
+            if let Some(output) = output {
+                shared.send(Event::Kindle(kindle::Event::Output(output)));
             }
-            if let Some(connected) = kindle::headphones() {
-                shared.send(Event::Kindle(kindle::Event::Headphones(connected)));
+            if output != Some(kindle::Output::Usb) {
+                listen(&shared);
             }
         });
         self.perform(vec![Effect::SetUp]);
@@ -232,6 +236,10 @@ impl Runner {
                 self.app.show_again()
             }
             Message::App(event) => self.app.handle(event, now),
+            Message::Engine(player, event) if player == self.shared.player.load(SeqCst) => {
+                self.app.handle(Event::Engine(event), now)
+            }
+            Message::Engine(..) => Vec::new(),
             Message::Window(x11::Event::Resize(width, height)) => {
                 (self.window.width, self.window.height) = (width, height);
                 Vec::new()
@@ -241,7 +249,7 @@ impl Runner {
                 Vec::new()
             }
             Message::Window(x11::Event::Visible(visible)) => {
-                self.visible = visible;
+                self.app.visible = visible;
                 Vec::new()
             }
             Message::Window(x11::Event::Press(x, y)) => {
@@ -281,7 +289,7 @@ impl Runner {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        if !self.visible || self.pressed.is_some() {
+        if !self.app.visible || self.pressed.is_some() {
             return Ok(());
         }
         let (width, height) = (self.window.width, self.window.height);
@@ -355,13 +363,20 @@ impl Runner {
                 }
                 Effect::Hide => {
                     let _ = self.window.hide();
-                    self.visible = false;
+                    self.app.visible = false;
                     self.askers.clear();
                 }
                 Effect::ComeForward => {
                     let _ = self.window.raise();
                 }
                 Effect::StayAwake => self.device.run(kindle::stay_awake),
+                Effect::Listen => self.device.run(move || listen(&shared)),
+                Effect::Release => self.library.run(move || {
+                    shared.player.fetch_add(1, SeqCst);
+                    if let Some(engine) = shared.engine.lock().unwrap().take() {
+                        engine.stop();
+                    }
+                }),
                 Effect::Pairing(open) => self.device.run(move || doors(&shared, open)),
                 Effect::Play { collection, track } => {
                     self.library.run(move || play(&shared, &collection, track.as_deref()));
@@ -401,6 +416,12 @@ impl Runner {
     }
 }
 
+fn listen(shared: &Shared) {
+    if let Err(error) = shared.changes.lock().unwrap().switch_bluetooth_on() {
+        note(&format!("could not switch Bluetooth on: {error}"));
+    }
+}
+
 fn doors(shared: &Shared, open: bool) {
     let mut changes = shared.changes.lock().unwrap();
     if !open {
@@ -409,7 +430,11 @@ fn doors(shared: &Shared, open: bool) {
         }
         return;
     }
-    let port = shared.engine().and_then(|engine| engine.process()).and_then(kindle::public_port);
+    // The player may say that it is waiting just before it listens.
+    let port = (0..10).find_map(|attempt| {
+        thread::sleep(Duration::from_millis(if attempt == 0 { 0 } else { 200 }));
+        shared.engine()?.process().and_then(kindle::public_port)
+    });
     let result = match port {
         Some(port) => changes.open_doors(port),
         None => Err(io::Error::other("the player has no pairing port")),
@@ -446,6 +471,7 @@ fn picture(url: &str) -> Option<jpeg::Image> {
 
 /// Does whatever is still missing and starts the engine. Safe to run again at any time.
 fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
+    let player = shared.player.fetch_add(1, SeqCst) + 1;
     if let Some(engine) = shared.engine.lock().unwrap().take() {
         engine.stop();
     }
@@ -472,7 +498,7 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
                 engine::Event::Expired | engine::Event::Broken => note(&format!("{event:?}")),
                 _ => {}
             }
-            forward.send(Event::Engine(event));
+            let _ = forward.events.send(Message::Engine(player, event));
         }
     });
     Event::Setup(Setup::Starting)
@@ -513,21 +539,20 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
 }
 
 fn sign_in(shared: &Shared) {
-    if let Some(url) = &*shared.sign_in.lock().unwrap() {
+    let Some(account) = shared.places.folder.account() else { return };
+    // The lock is kept until the page is served, so a second tap finds it instead of failing.
+    let mut waiting = shared.sign_in.lock().unwrap();
+    if let Some(url) = &*waiting {
         kindle::open_browser(url);
         return;
     }
-    let Some(account) = shared.places.folder.account() else { return };
-    let result = SignIn::start(&account.client)
-        .map_err(|error| Failure::Network(error.to_string()))
-        .and_then(|page| {
-            let url = page.url();
-            *shared.sign_in.lock().unwrap() = Some(url.clone());
-            if !kindle::open_browser(&url) {
-                return Err(Failure::Network("The Kindle browser didn’t open.".into()));
-            }
-            page.wait(SIGN_IN_LIMIT)
-        });
+    let page = SignIn::start(&account.client).map_err(|e| Failure::Network(e.to_string()));
+    *waiting = page.as_ref().ok().map(SignIn::url);
+    drop(waiting);
+    let result = page.and_then(|page| match kindle::open_browser(&page.url()) {
+        true => page.wait(SIGN_IN_LIMIT),
+        false => Err(Failure::Network("The Kindle browser didn’t open.".into())),
+    });
     shared.sign_in.lock().unwrap().take();
     let result = result.and_then(|tokens| {
         let mut spotify = Spotify::new(shared.places.folder.clone(), account);

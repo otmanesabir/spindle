@@ -37,6 +37,7 @@ data = pathlib.Path(arguments[arguments.index("-D") + 1])
 data.mkdir(parents=True, exist_ok=True)
 public = socket.create_server(("0.0.0.0", 0))
 server = socket.create_server(("127.0.0.1", 0))
+cache = open(pathlib.Path(arguments[arguments.index("-C") + 1]).parent / "in use", "w")
 (data / "ws.port").write_text(str(server.getsockname()[1]))
 client, _ = server.accept()
 request = b""

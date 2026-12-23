@@ -2,12 +2,13 @@
 //!
 //! The Kindle's sink process runs only while there is sound, so the device can sleep when paused.
 
+use crate::kindle::end_with_us;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ const MAX_MESSAGE: usize = 1 << 20;
 /// Small enough that pausing is quick, large enough to ride out a busy moment.
 const PIPE_BYTES: i32 = 16 * 1024;
 const SINK_BUFFER: Duration = Duration::from_millis(300);
+/// A sink that takes nothing for this long is stuck. It normally asks again within half a second.
+const STUCK: Duration = Duration::from_secs(3);
 /// How long the sink stays open after a pause.
 const IDLE: Duration = Duration::from_secs(20);
 /// A sink that dies this many times without lasting in between is treated as missing headphones.
@@ -48,6 +51,34 @@ struct Sink {
     pipe: Box<dyn Write + Send>,
 }
 
+/// The way into the sink, which gives up instead of waiting for ever.
+struct Pipe(ChildStdin);
+
+impl Write for Pipe {
+    fn write(&mut self, sound: &[u8]) -> io::Result<usize> {
+        #[repr(C)]
+        struct Waiting {
+            file: i32,
+            wanted: i16,
+            found: i16,
+        }
+        unsafe extern "C" {
+            fn poll(files: *mut Waiting, count: std::ffi::c_ulong, milliseconds: i32) -> i32;
+        }
+        const ROOM: i16 = 4;
+        let mut waiting = Waiting { file: self.0.as_raw_fd(), wanted: ROOM, found: 0 };
+        // SAFETY: the pointer is to one valid entry, as the count says.
+        match unsafe { poll(&mut waiting, 1, STUCK.as_millis() as i32) } {
+            0 => Err(io::ErrorKind::TimedOut.into()),
+            _ => self.0.write(sound),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl Output {
     fn open(&self, rate: u32, channels: u32) -> io::Result<Sink> {
         if let Output::File(path) = self {
@@ -60,26 +91,32 @@ impl Output {
              rate={rate},channels={channels}"
         );
         let buffer = format!("buffer-time={}", SINK_BUFFER.as_micros());
-        let mut child = Command::new(program)
-            .args(["-q", "fdsrc", "fd=0", "blocksize=4096", "!"])
+        let mut command = Command::new(program);
+        command
+            .args(["-q", "fdsrc", "fd=0", "blocksize=16384", "!"])
             .args([&form, "!", "mixersink", &buffer])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+            .stderr(Stdio::null());
+        let mut child = end_with_us(&mut command).spawn()?;
         let pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
-        shrink_pipe(&pipe);
-        Ok(Sink { since: Instant::now(), child: Some(child), pipe: Box::new(pipe) })
+        prepare(&pipe);
+        Ok(Sink { since: Instant::now(), child: Some(child), pipe: Box::new(Pipe(pipe)) })
     }
 }
 
-fn shrink_pipe(pipe: &impl AsRawFd) {
+fn prepare(pipe: &impl AsRawFd) {
     unsafe extern "C" {
         fn fcntl(fd: i32, command: i32, ...) -> i32;
     }
+    const F_SETFL: i32 = 4;
+    const O_WRONLY_NONBLOCK: i32 = 0o4001;
     const F_SETPIPE_SZ: i32 = 1031;
-    // SAFETY: the descriptor is open for the whole call and the argument is a plain integer.
-    unsafe { fcntl(pipe.as_raw_fd(), F_SETPIPE_SZ, PIPE_BYTES) };
+    // SAFETY: the descriptor is open for both calls and the arguments are plain integers.
+    unsafe {
+        fcntl(pipe.as_raw_fd(), F_SETPIPE_SZ, PIPE_BYTES);
+        fcntl(pipe.as_raw_fd(), F_SETFL, O_WRONLY_NONBLOCK);
+    }
 }
 
 impl Drop for Sink {

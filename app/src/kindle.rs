@@ -2,6 +2,7 @@
 
 use std::io::{self, BufRead, BufReader};
 use std::net::{Ipv4Addr, UdpSocket};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Sender;
@@ -10,15 +11,42 @@ use std::thread;
 const BLUETOOTH: &str = "com.lab126.btfd";
 const AUDIO: &str = "com.lab126.audiomgrd";
 const POWER: &str = "com.lab126.powerd";
+const DRIVE: &str = "com.lab126.volumd";
 const DISCOVERY_PORT: u16 = 5353;
 /// How long one request keeps the Kindle awake, in seconds.
 const AWAKE: &str = "300";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
-    Headphones(bool),
+    Output(Output),
+    /// A computer is about to use the drive, or has let go of it.
+    Computer(bool),
     /// The Kindle is about to sleep and is asking whether it may.
     Sleeping,
+}
+
+/// Where the Kindle sends sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Output {
+    Nothing,
+    Bluetooth,
+    Usb,
+}
+
+/// Makes a program end with the thread that starts it, even if Spindle is killed.
+pub fn end_with_us(command: &mut Command) -> &mut Command {
+    unsafe extern "C" {
+        fn prctl(option: i32, ...) -> i32;
+    }
+    const PR_SET_PDEATHSIG: i32 = 1;
+    const SIGTERM: usize = 15;
+    // SAFETY: prctl is async-signal-safe and this only sets a flag on the new process.
+    unsafe {
+        command.pre_exec(|| match prctl(PR_SET_PDEATHSIG, SIGTERM, 0, 0, 0) {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        })
+    }
 }
 
 pub fn run(program: &str, arguments: &[&str]) -> Option<String> {
@@ -46,9 +74,17 @@ pub fn battery() -> Option<(u8, bool)> {
     Some((level, get(POWER, "isCharging") == Some(1)))
 }
 
-/// Whether sound has somewhere to go: 1 is Bluetooth and 2 is USB-C.
-pub fn headphones() -> Option<bool> {
-    get(AUDIO, "audioOutputConnected").map(|output| output > 0)
+pub fn output() -> Option<Output> {
+    Some(match get(AUDIO, "audioOutputConnected")? {
+        1 => Output::Bluetooth,
+        2 => Output::Usb,
+        _ => Output::Nothing,
+    })
+}
+
+/// Whether this Kindle says it can use USB-C headphones.
+pub fn usb_sound() -> Option<bool> {
+    run("devcap-get-feature", &["-a", "usbaudio"]).map(|answer| answer != "0")
 }
 
 pub fn stay_awake() {
@@ -76,6 +112,15 @@ pub enum Protocol {
     Udp,
 }
 
+impl Protocol {
+    fn option(self) -> &'static str {
+        match self {
+            Protocol::Tcp => "-p tcp ",
+            Protocol::Udp => "-p udp ",
+        }
+    }
+}
+
 /// Changes are written down before they are made, so they can be undone even after a crash.
 pub struct Changes {
     file: PathBuf,
@@ -83,19 +128,17 @@ pub struct Changes {
 }
 
 fn rule(action: &str, protocol: Protocol, port: u16) -> bool {
-    let protocol = match protocol {
-        Protocol::Tcp => "tcp",
-        Protocol::Udp => "udp",
-    };
-    let port = port.to_string();
-    let rule = ["-i", "wlan0", "-p", protocol, "--dport", &port, "-j", "ACCEPT"];
+    let (kind, port) = (protocol.option().trim_end().trim_start_matches("-p "), port.to_string());
+    let rule = ["-i", "wlan0", "-p", kind, "--dport", &port, "-j", "ACCEPT"];
     run("iptables", &[&[action, "INPUT"], &rule[..]].concat()).is_some()
 }
 
-/// Whether the firewall says it has no rule for this port. Not being able to ask is a no.
-fn closed(port: u16) -> bool {
-    let wanted = format!("--dport {port} ");
-    run("iptables", &["-S", "INPUT"]).is_some_and(|rules| !rules.contains(&wanted))
+/// Whether the firewall says it has no rule of ours. Not being able to ask is a no.
+fn closed(protocol: Protocol, port: u16) -> bool {
+    let own = ["-i wlan0 ", protocol.option(), &format!("--dport {port} ")].map(str::to_owned);
+    run("iptables", &["-S", "INPUT"]).is_some_and(|rules| {
+        !rules.lines().any(|rule| own.iter().all(|part| rule.contains(part.as_str())))
+    })
 }
 
 impl Change {
@@ -116,7 +159,7 @@ impl Change {
     /// Returns whether the change is gone.
     fn undo(self) -> bool {
         match self {
-            Change::Door(protocol, port) => rule("-D", protocol, port) || closed(port),
+            Change::Door(protocol, port) => rule("-D", protocol, port) || closed(protocol, port),
             Change::Bluetooth => {
                 set(BLUETOOTH, "ensureBTconnection", "-i", "0");
                 set(BLUETOOTH, "BTenable", "-s", "0:1")
@@ -194,6 +237,7 @@ impl Changes {
     /// Lets the Spotify app on the same Wi-Fi find the engine. The Kindle normally drops
     /// everything it did not ask for, so these ports are open only while pairing.
     pub fn open_doors(&mut self, port: u16) -> io::Result<()> {
+        self.undo(|change| matches!(change, Change::Door(Protocol::Tcp, old) if old != port));
         self.make(Change::Door(Protocol::Udp, DISCOVERY_PORT))?;
         self.make(Change::Door(Protocol::Tcp, port))
     }
@@ -203,24 +247,22 @@ impl Changes {
     }
 }
 
-/// Listens for headphones and sleep without polling.
+/// Listens to the Kindle's services without polling.
 pub struct Watcher(Vec<Child>);
 
 impl Watcher {
+    /// The programs end with the calling thread, so that has to be one that stays.
     pub fn start<T: Send + 'static>(events: &Sender<T>, wrap: fn(Event) -> T) -> Self {
-        let watch = |service: &str, name: &str, read: fn() -> Option<Event>| {
-            let mut child = Command::new("lipc-wait-event")
-                .args(["-m", service, name])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .ok()?;
+        let watch = |service: &str, names: &str, read: fn(&str) -> Option<Event>| {
+            let mut command = Command::new("lipc-wait-event");
+            command.args(["-m", service, names]);
+            command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let mut child = end_with_us(&mut command).spawn().ok()?;
             let lines = BufReader::new(child.stdout.take()?).lines();
             let events = events.clone();
             thread::spawn(move || {
-                for _ in lines.map_while(Result::ok) {
-                    if let Some(event) = read()
+                for line in lines.map_while(Result::ok) {
+                    if let Some(event) = read(&line)
                         && events.send(wrap(event)).is_err()
                     {
                         return;
@@ -229,11 +271,24 @@ impl Watcher {
             });
             Some(child)
         };
-        let audio = watch(AUDIO, "audioOutputChanged", || headphones().map(Event::Headphones));
-        let power = watch(POWER, "readyToSuspend", || Some(Event::Sleeping));
-        Self(audio.into_iter().chain(power).collect())
+        // The sound service is stopped when USB-C headphones are unplugged, so no answer means
+        // that sound has nowhere to go.
+        let sound = watch(AUDIO, "audioOutputChanged,StateChanged", |_| {
+            Some(Event::Output(output().unwrap_or(Output::Nothing)))
+        });
+        let power = watch(POWER, "readyToSuspend", |_| Some(Event::Sleeping));
+        let drive = watch(DRIVE, DRIVE_EVENTS, |line| {
+            let name = line.split_whitespace().next()?;
+            Some(Event::Computer(
+                ["userstoreIsLikelyToUnMount", "userstoreUnAvailable"].contains(&name),
+            ))
+        });
+        Self([sound, power, drive].into_iter().flatten().collect())
     }
 }
+
+const DRIVE_EVENTS: &str = "userstoreIsLikelyToUnMount,userstoreUnAvailable,\
+    userstoreNotUnMountingNevermind,userstoreAvailable";
 
 impl Drop for Watcher {
     fn drop(&mut self) {

@@ -4,6 +4,7 @@ use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
 use crate::model::{Collection, Shelf, Track};
 use crate::oauth::{self, Failure, Tokens};
+use crate::report::note;
 use crate::settings::{Account, Folder};
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,8 @@ pub struct Spotify {
     folder: Folder,
     account: Account,
     access: Option<(String, Instant)>,
+    /// The account has changed since it was last written down.
+    unsaved: bool,
 }
 
 fn unexpected(status: u16, body: &[u8]) -> Failure {
@@ -33,25 +36,36 @@ fn unexpected(status: u16, body: &[u8]) -> Failure {
 
 impl Spotify {
     pub fn new(folder: Folder, account: Account) -> Self {
-        Self { folder, account, access: None }
+        Self { folder, account, access: None, unsaved: false }
     }
 
     pub fn signed_in(&mut self, tokens: Tokens) -> std::io::Result<()> {
         self.keep(tokens)
     }
 
+    /// Spotify may stop accepting the old sign-in as soon as it hands out a new one, so the new
+    /// one is used from now on and saving it is tried again until it works.
     fn keep(&mut self, tokens: Tokens) -> std::io::Result<()> {
         let margin = Duration::from_secs(60);
         let until = Instant::now() + tokens.lifetime.saturating_sub(margin);
         self.access = Some((tokens.access, until));
         if tokens.refresh.is_some() && tokens.refresh != self.account.refresh {
             self.account.refresh = tokens.refresh;
+            self.unsaved = true;
+        }
+        self.save()
+    }
+
+    fn save(&mut self) -> std::io::Result<()> {
+        if self.unsaved {
             self.folder.save(&self.account)?;
+            self.unsaved = false;
         }
         Ok(())
     }
 
     fn token(&mut self) -> Result<String, Failure> {
+        let _ = self.save();
         if let Some((token, until)) = &self.access
             && Instant::now() < *until
         {
@@ -60,7 +74,9 @@ impl Spotify {
         let refresh = self.account.refresh.as_deref().ok_or(Failure::Expired)?;
         let tokens = oauth::refresh(&self.account.client, refresh)?;
         let access = tokens.access.clone();
-        self.keep(tokens).map_err(|error| Failure::Network(error.to_string()))?;
+        if let Err(error) = self.keep(tokens) {
+            note(&format!("the sign-in could not be saved yet: {error}"));
+        }
         Ok(access)
     }
 

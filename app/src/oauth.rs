@@ -6,7 +6,7 @@ use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,10 @@ pub const SCOPES: &str = "playlist-read-private playlist-read-collaborative user
                           user-read-recently-played user-read-playback-state \
                           user-modify-playback-state";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
+/// How long one visitor of the sign-in page may keep others waiting.
+const PATIENCE: Duration = Duration::from_secs(3);
+/// In seconds. Spotify uses an hour; anything beyond a day is nonsense.
+const LONGEST_LIFETIME: u64 = 86_400;
 
 #[derive(Debug, PartialEq)]
 pub enum Failure {
@@ -90,37 +94,31 @@ impl SignIn {
                 continue;
             };
             match self.answer(&stream) {
-                Ok(Some(Ok(code))) => return self.exchange(&code),
-                Ok(Some(Err(()))) => return Err(Failure::Network("Sign-in was cancelled.".into())),
-                _ => {}
+                Some(Ok(code)) => return self.exchange(&code),
+                Some(Err(())) => return Err(Failure::Network("Sign-in was cancelled.".into())),
+                None => {}
             }
         }
         Err(Failure::Network("Sign-in took too long.".into()))
     }
 
-    fn answer(&self, mut stream: &TcpStream) -> io::Result<Option<Result<String, ()>>> {
-        stream.set_nonblocking(false)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut line = String::new();
-        let mut input = BufReader::new(stream.take(8192));
-        input.read_line(&mut line)?;
-        let mut header = String::new();
-        while input.read_line(&mut header)? > 2 {
-            header.clear();
-        }
-        let found = self.callback(&line);
+    /// What the browser came back with. Not being able to thank it changes nothing.
+    fn answer(&self, stream: &TcpStream) -> Option<Result<String, ()>> {
+        let request = request_line(stream).unwrap_or_default();
+        let found = self.callback(&request);
         let (status, text) = match found {
             Some(Ok(_)) => ("200 OK", "Spindle is connected. You can close this page."),
             Some(Err(())) => ("200 OK", "Sign-in was cancelled. You can close this page."),
             None => ("404 Not Found", "Nothing here."),
         };
-        write!(
-            stream,
+        let _ = stream.set_write_timeout(Some(PATIENCE));
+        let _ = write!(
+            &mut &*stream,
             "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE_START}{text}",
             PAGE_START.len() + text.len()
-        )?;
-        Ok(found)
+        );
+        found
     }
 
     fn callback(&self, line: &str) -> Option<Result<String, ()>> {
@@ -149,8 +147,29 @@ impl SignIn {
     }
 }
 
-const PAGE_START: &str = "<!doctype html><title>Spindle</title>\
-    <body style=\"font:1.5em serif;margin:3em\">";
+const PAGE_START: &str = "<!doctype html><meta name=viewport content=\"width=device-width\">\
+    <title>Spindle</title><body style=\"font:2.5em serif;margin:2em 1em\">";
+
+/// Reads a request up to its empty line and returns the first line. A program on the Kindle that
+/// sends nothing, or one byte at a time, must not keep the browser waiting for long.
+fn request_line(mut stream: &TcpStream) -> io::Result<String> {
+    stream.set_nonblocking(false)?;
+    let (end, mut request) = (Instant::now() + PATIENCE, Vec::new());
+    while !request.windows(4).any(|part| part == b"\r\n\r\n") && request.len() < 8192 {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        let mut part = [0; 1024];
+        match stream.read(&mut part)? {
+            0 => break,
+            length => request.extend_from_slice(&part[..length]),
+        }
+    }
+    let text = String::from_utf8_lossy(&request);
+    Ok(text.lines().next().unwrap_or("").to_owned())
+}
 
 pub fn refresh(client: &str, token: &str) -> Result<Tokens, Failure> {
     let (token, client) = (encode(token), encode(client));
@@ -174,7 +193,9 @@ fn tokens(status: u16, body: &[u8]) -> Result<Tokens, Failure> {
         (200, Some(access)) => Ok(Tokens {
             access: access.to_owned(),
             refresh: json.at("refresh_token").text().map(str::to_owned),
-            lifetime: Duration::from_secs(json.at("expires_in").count().unwrap_or(3600)),
+            lifetime: Duration::from_secs(
+                json.at("expires_in").count().unwrap_or(3600).min(LONGEST_LIFETIME),
+            ),
         }),
         (400 | 401, _) => Err(Failure::Expired),
         _ => Err(Failure::Network(format!("Spotify answered with error {status}."))),

@@ -28,7 +28,8 @@ import zlib
 HERE = pathlib.Path(__file__).resolve().parent
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
 SIZE = (1236, 1648)
-TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10"]
+TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10",
+         "devcap-get-feature"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
 
@@ -152,8 +153,9 @@ class Kindle:
         with open(self.state / "push", "a") as pushes:
             pushes.write(json.dumps(message) + "\n")
 
-    def headphones(self, connected):
-        self.set("audioOutputConnected", "1" if connected else "0")
+    def output(self, number):
+        """0 is nothing, 1 is Bluetooth and 2 is USB-C, as in the Kindle's own service."""
+        self.set("audioOutputConnected", str(number))
         self.event("audioOutputChanged")
 
     def lines(self, name):
@@ -344,15 +346,72 @@ def a_tap_is_answered_quickly(kindle):
 
 def headphones_disconnect(kindle):
     playing(kindle)
-    kindle.headphones(False)
+    kindle.output(0)
     wait(lambda: kindle.commands()[-1] == "pause", "pause")
     silent(kindle)
     kindle.screenshot("live-disconnected")
     sent = len(kindle.commands())
-    kindle.headphones(True)
+    kindle.output(1)
     assert steady(lambda: len(kindle.commands())), "music restarted by itself"
     kindle.tap(PLAY)
     wait(lambda: len(kindle.commands()) > sent, "play again")
+
+
+def usb_headphones(kindle):
+    """Plugged in from the start: Bluetooth stays off. Unplugging stops the sound service."""
+    kindle.set("BTstate", "0")
+    kindle.set("audioOutputConnected", "2")
+    playing(kindle)
+    assert kindle.lines("BTstate") == ["0"], "Bluetooth was switched on for nothing"
+    (kindle.state / "audioOutputConnected").unlink()
+    kindle.event("StateChanged")
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    silent(kindle)
+    kindle.tap(PLAY)
+    wait(lambda: kindle.lines("BTstate") == ["1"], "a way to connect other headphones")
+    assert kindle.commands()[-1] == "pause", "music into nothing"
+    kindle.output(2)
+    time.sleep(0.2)
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1] == "play", "play again")
+
+
+def sound_never_moves_by_surprise(kindle):
+    kindle.set("audioOutputConnected", "2")
+    playing(kindle)
+    for number in (1, 2):
+        kindle.output(number)
+        wait(lambda: kindle.commands()[-1] == "pause", f"pause for output {number}")
+        silent(kindle)
+        time.sleep(0.2)
+        kindle.screenshot(f"live-moved-{number}")
+        before = kindle.sound()
+        kindle.tap(PLAY)
+        wait(lambda: kindle.sound() > before + 50_000, "sound on the new headphones")
+
+
+def stuck_sound_system(kindle):
+    playing(kindle)
+    kindle.set("stuck")
+    wait(lambda: kindle.commands()[-1] == "pause", "giving up on it", 25)
+    (kindle.state / "stuck").unlink()
+    before = kindle.sound()
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound again")
+
+
+def computer_gets_the_drive(kindle):
+    playing(kindle)
+    engine = kindle.lines("starts")[-1]
+    kindle.event("userstoreIsLikelyToUnMount")
+    wait(lambda: not alive(engine), "the player to let go of the drive", 3)
+    time.sleep(0.3)
+    kindle.screenshot("live-computer")
+    held = [link for link in pathlib.Path(f"/proc/{kindle.process.pid}/fd").iterdir()
+            if str(kindle.drive) in os.readlink(link)]
+    assert not held, held
+    kindle.event("userstoreAvailable")
+    wait(lambda: len(kindle.lines("starts")) == 2, "the player again")
 
 
 def sound_system_fails(kindle):
@@ -451,6 +510,19 @@ def pairing_opens_and_closes_the_firewall(kindle):
     wait(lambda: kindle.lines("rules") == ["-i lo -j ACCEPT"], "closed ports")
 
 
+def pairing_survives_a_restart_of_the_player(kindle):
+    kindle.set("unpaired")
+    kindle.start()
+    before = wait(lambda: len(kindle.lines("rules")) == 2 and kindle.lines("rules"), "open ports")
+    os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
+    after = wait(lambda: kindle.lines("rules") != before and len(kindle.lines("rules")) == 2
+                 and kindle.lines("rules"), "the new port")
+    assert len(set(before) & set(after)) == 1, (before, after)
+    kindle.set("crash")
+    os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
+    wait(lambda: kindle.lines("rules") == [], "closed ports after giving up", 25)
+
+
 def killed_spindle_leaves_nothing_behind(kindle):
     kindle.set("unpaired")
     kindle.set("BTstate", "0")
@@ -458,8 +530,11 @@ def killed_spindle_leaves_nothing_behind(kindle):
     wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
     wait(lambda: kindle.lines("BTstate") == ["1"], "Bluetooth on")
     engine = kindle.lines("starts")[-1]
+    helpers = lambda: subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/"], capture_output=True).stdout
+    assert helpers(), "no helper programs to look at"
     kindle.stop(signal.SIGKILL)
     wait(lambda: not alive(engine), "the player to end too")
+    wait(lambda: not helpers(), "the helper programs to end too")
     kindle.set("fail-iptables")
     assert kindle.restore() == 1, "a failed clean-up was reported as done"
     (kindle.state / "fail-iptables").unlink()
@@ -613,7 +688,7 @@ def report_holds_nothing_private(kindle):
     text = (kindle.drive / "report.txt").read_text()
     for secret in ("Paper Lanterns", "Marlow", "refresh-1", "access-1", "client-1", "spotify:"):
         assert secret not in text, secret
-    assert "Headphones: true" in text and "Playing" in text, text
+    assert "Sound goes to: Bluetooth" in text and "Playing" in text, text
 
 
 FRESH = {first_start}
@@ -646,7 +721,7 @@ def main():
     chosen = [s for s in SCENARIOS if not sys.argv[2:] or s.__name__ in sys.argv[2:]]
     # Reaction time is measured alone, so the other scenarios cannot slow it down.
     alone = [scenario for scenario in chosen if scenario is a_tap_is_answered_quickly]
-    with concurrent.futures.ThreadPoolExecutor(min(6, os.cpu_count())) as pool:
+    with concurrent.futures.ThreadPoolExecutor(min(12, os.cpu_count())) as pool:
         results = list(pool.map(check, [s for s in chosen if s not in alone]))
     results += map(check, alone)
     print(f"{sum(results)} of {len(results)} scenarios passed")

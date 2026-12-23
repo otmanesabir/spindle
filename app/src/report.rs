@@ -37,6 +37,18 @@ fn first_line(path: &str) -> String {
     text.lines().next().unwrap_or("unknown").to_owned()
 }
 
+fn memory() -> String {
+    let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let wanted = |line: &&str| line.starts_with("MemTotal") || line.starts_with("MemAvailable");
+    let words = text.lines().filter(wanted).flat_map(str::split_whitespace);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// Only whether there is one, because the list has the names of the owner's headphones.
+fn usb_card() -> bool {
+    fs::read_to_string("/proc/asound/cards").is_ok_and(|cards| cards.contains("USB-Audio"))
+}
+
 fn describe<T: std::fmt::Debug>(value: Option<T>) -> String {
     value.map_or("unknown".into(), |value| format!("{value:?}"))
 }
@@ -50,9 +62,11 @@ pub fn save(folder: &Path, paths: &Paths) -> io::Result<()> {
     line("Spotify player", describe(paths.version()));
     line("Kindle", first_line("/etc/prettyversion.txt"));
     line("System", first_line("/proc/sys/kernel/osrelease"));
-    line("Memory", first_line("/proc/meminfo"));
+    line("Memory", memory());
     line("Online", kindle::online().to_string());
-    line("Headphones", describe(kindle::headphones()));
+    line("Sound goes to", describe(kindle::output()));
+    line("USB-C headphones allowed", describe(kindle::usb_sound()));
+    line("USB-C headphones found", usb_card().to_string());
     line("Battery", describe(kindle::battery()));
     if let Some(log) = LOG.get()
         && let Ok(log) = log.lock()

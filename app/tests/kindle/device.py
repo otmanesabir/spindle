@@ -38,14 +38,15 @@ elif tool == "lipc-set-prop":
     if name == "BTenable":
         (state / "BTstate").write_text(value[0])
 elif tool == "lipc-wait-event":
-    flag, _service, event = arguments
+    flag, _service, names = arguments
     assert flag == "-m"
-    seen = 0
+    seen = dict.fromkeys(names.split(","), 0)
     while True:
-        lines = read(f"event-{event}").splitlines()
-        for line in lines[seen:]:
-            print(event, line, flush=True)
-        seen = len(lines)
+        for event in seen:
+            lines = read(f"event-{event}").splitlines()
+            for line in lines[seen[event]:]:
+                print(event, line, flush=True)
+            seen[event] = len(lines)
         time.sleep(0.02)
 elif tool == "iptables":
     action, chain, rule = arguments[0], arguments[1], " ".join(arguments[2:])
@@ -61,11 +62,15 @@ elif tool == "iptables":
     elif action == "-D":
         rules.remove(rule)
     (state / "rules").write_text("\n".join(rules))
+elif tool == "devcap-get-feature":
+    print(read(arguments[1], "0"))
 elif tool == "gst-launch-0.10":
-    if read("audioOutputConnected") == "0":
+    if read("audioOutputConnected", "0") == "0":
         sys.exit(1)
     with open(state / "sound", "ab") as sound:
-        while data := sys.stdin.buffer.read1(4096):
+        while data := sys.stdin.buffer.read1(16384):
+            while (state / "stuck").exists():
+                time.sleep(0.05)
             sound.write(data)
             sound.flush()
             time.sleep(len(data) / 176400)
