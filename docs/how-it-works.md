@@ -25,6 +25,25 @@ starts Soloist with it by name, so no other program on the Kindle sees it.
 **The Kindle's sound system.** Spindle hands sound to the `mixersink` that reads books aloud. It
 handles Bluetooth, so Spindle needs no drivers.
 
+**USB-C headphones.** The Kindle has no support for them, but its hardware can power them. This is
+off unless the owner turns it on in the installer, and only works with the kernel of firmware 5.19.2
+on a Paperwhite 11. While Spindle is open and nothing else is connected, it asks the port's chip to
+look for headphones, once a second, which wakes the Kindle's processor once. Chargers and computers
+are meant to work as before. Only when the chip reports something that takes power from the battery,
+Spindle loads a small add-on into the kernel that turns the port around. It is checked against a
+fixed checksum first. Sound then goes to `aplay`, because the Kindle's sound system does not notice
+the headphones.
+
+Every step is written down before it is made, and undone when the headphones are unplugged, a
+charger or computer appears, Spindle ends or crashes, or the Kindle sleeps. If a computer is plugged
+in within the second it takes to notice that headphones are gone, it may have to be plugged in
+again. Headphones that ask for no battery power cannot work, and Spindle says so.
+
+What a real Kindle has shown: one two-second tone on Apple's USB-C EarPods, from a separate program
+that took the same steps in another order. Spindle's own version has only run on a computer, with a
+stand-in for the port. The buttons on the cord do nothing yet. The add-on's source and its GPL-2.0
+licence are in [kindle/usb-c](../kindle/usb-c).
+
 **Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The
 library needs a second sign-in, standard OAuth with PKCE, which only allows reading the library and
 controlling playback. The Kindle's browser cannot show Spotify's page properly, so it opens on a
