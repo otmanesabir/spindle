@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted soak
+.PHONY: verify lint unit models bridge bridge-arm kindle kindle-arm package installer planted soak bench
 
 verify: lint unit models bridge bridge-arm kindle kindle-arm installer
 
@@ -71,11 +71,16 @@ ifdef KINDLE_ROOT
 	python3 kindle/test.py target/spindle-kindle target/debug/spindle qemu-arm -cpu cortex-a7 -L target/check/kindle $(KINDLE_ROOT)/bin/busybox sh
 endif
 
-# Plants bugs one at a time and checks that a test notices each.
 # An hour of constant use, watching memory, files and threads.
 soak:
 	cargo build -q -p spindle
 	python3 app/tests/kindle/soak.py target/debug/spindle 60
 
+# Measures memory, effort and speed on this computer, with a stand-in for Spotify's player.
+bench: package
+	cargo build -q --profile bench-app -p spindle
+	python3 app/tests/kindle/bench.py target/bench-app/spindle target/armv7-unknown-linux-musleabihf/release/spindle target/spindle-kindle.zip
+
+# Plants bugs one at a time and checks that a test notices each.
 planted: bridge
 	python3 tests/planted.py

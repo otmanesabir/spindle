@@ -9,6 +9,7 @@ mod install;
 mod jpeg;
 mod json;
 mod kindle;
+mod measure;
 mod model;
 mod oauth;
 mod raster;
@@ -20,7 +21,7 @@ mod ui;
 mod ws;
 mod x11;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn place(name: &str, usual: &str) -> PathBuf {
@@ -59,6 +60,10 @@ fn guard(folder: &settings::Folder) -> std::io::Result<()> {
 
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
+    if task.as_deref() == Some("measure") {
+        let picture = std::env::args_os().nth(2);
+        return finish(measure::run(picture.as_deref().map(Path::new)));
+    }
     let result = places().and_then(|places| {
         let control = places.folder.path("control.socket");
         match task.as_deref() {
@@ -85,6 +90,10 @@ fn main() -> ExitCode {
             }
         }
     });
+    finish(result)
+}
+
+fn finish(result: std::io::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

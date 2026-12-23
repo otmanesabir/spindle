@@ -14,5 +14,10 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+# As fast as a release, with the switches the tests need to answer in Spotify's place.
+[profile.bench-app]
+inherits = "release"
+debug-assertions = true
+
 [profile.dev]
 opt-level = 1
