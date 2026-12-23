@@ -12,7 +12,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [lint unit, models, bridge bridge-arm, kindle, kindle-arm, installer]
+        part:
+          - lint unit
+          - bridge bridge-arm
+          - kindle
+          - kindle-arm
+          - installer
+          - models MODELS="Setup Playback Changes Port"
+          - models MODELS="BridgeLoop BridgeObjects BridgeSound Sink"
+          - models MODELS=Installer
+          - models MODELS=SignIn
+          - models MODELS=Player
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

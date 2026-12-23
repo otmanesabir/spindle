@@ -18,13 +18,14 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 JAR_SHA256 = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
-LIMIT = 120
+LIMIT = 300
 LABEL = r'^(-?\d+) \[label="((?:[^"\\]|\\.)*)"'
 EXPLORED = [HERE.parent / "app/src" / name for name in ("explore.rs", "port.rs")]
 
@@ -34,9 +35,12 @@ def tlc(jar, folder, name, *options, workers="1"):
                "-noGenerateSpecTE", "-metadir", folder / "states", *options, name]
     try:
         done = subprocess.run(command, cwd=folder, capture_output=True, text=True, timeout=LIMIT)
-        return done.returncode, done.stdout + done.stderr
     except subprocess.TimeoutExpired:
         return -1, "took too long"
+    output = done.stdout + done.stderr
+    if done.returncode and re.search(r"IOException|No space left|quota exceeded|OutOfMemoryError", output):
+        sys.exit(f"{folder.name} could not be checked:\n{output[-2000:]}")
+    return done.returncode, output
 
 
 def place(folder, name, text):
@@ -147,8 +151,10 @@ def mutants(text):
 
 def graph(jar, folder, name):
     """A fingerprint of every state and step, to recognise mutations that change nothing."""
-    code, _ = tlc(jar, folder, name, "-dump", "dot,actionlabels", "graph.dot")
-    text = (folder / "graph.dot").read_text() if (folder / "graph.dot").exists() else ""
+    code, output = tlc(jar, folder, name, "-dump", "dot,actionlabels", "graph.dot")
+    if code:
+        sys.exit(f"{folder.name} could not be compared:\n{output[-2000:]}")
+    text = (folder / "graph.dot").read_text()
     labels = dict(re.findall(LABEL, text, re.M))
     steps = {(labels.get(a), labels.get(b)) for a, b in re.findall(r"^(-?\d+) -> (-?\d+)", text, re.M)
              if a != b}
@@ -186,6 +192,13 @@ def compare(jar, name, folder):
 
 
 def judge(jar, name, folder, original, mutant):
+    try:
+        return verdict(jar, name, folder, original, mutant)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def verdict(jar, name, folder, original, mutant):
     line, kind, before, after, text = mutant
     place(folder, name, text)
     code, output = tlc(jar, folder, name, "-coverage", "1")
@@ -213,8 +226,11 @@ def main():
         sys.exit("this is not the expected tla2tools.jar")
     names = arguments[1:] or sorted(p.stem for p in HERE.glob("*.cfg"))
     failed = False
+    # A run that is stopped clears up as well. The files of one model can take gigabytes.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     root = pathlib.Path(tempfile.mkdtemp(prefix="spindle-models-"))
-    with concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 8) * 3 // 4)) as pool:
+    pool = concurrent.futures.ThreadPoolExecutor(max(4, (os.cpu_count() or 8) * 3 // 4))
+    try:
         for name in names:
             (generated, distinct), problems = check(jar, name, root / name)
             print(f"{name}: {distinct} states, {generated} steps, "
@@ -241,7 +257,9 @@ def main():
                     print(f"  {verdict}  {where}  {reason}")
             failed |= "SURVIVED" in count
             print("  " + ", ".join(f"{v} {k}" for k, v in sorted(count.items())), flush=True)
-    shutil.rmtree(root)
+    finally:
+        pool.shutdown(cancel_futures=True)
+        shutil.rmtree(root, ignore_errors=True)
     sys.exit(1 if failed else 0)
 
 

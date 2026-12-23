@@ -27,8 +27,9 @@ $(TLA):
 	curl -sSfL -o $@.new https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
 	mv $@.new $@
 
+# MODELS="Setup Playback" checks only those.
 models: $(TLA)
-	python3 models/check.py $(TLA)
+	python3 models/check.py $(TLA) $(MODELS)
 
 bridge:
 	cargo build -q --release -p spindle-bridge
