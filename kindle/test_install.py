@@ -55,7 +55,8 @@ def make_package(folder, release="1"):
     package = folder / "spindle/package"
     (package / "player").mkdir(parents=True)
     (folder / "documents").mkdir()
-    files = {"licences.txt": "MIT", "player/libc.so.6": "library " + release, "spindle": "program " + release}
+    files = {"licences.txt": "MIT", "player/libc.so.6": "library " + release, "port.ko": "add-on",
+             "spindle": "program " + release}
     for name, text in files.items():
         (package / name).write_text(text * 1000)
     (package / "SHA256SUMS").write_text("".join(
@@ -85,6 +86,7 @@ class Computer:
         with socket.create_server(("127.0.0.1", 0)) as free:
             self.port = free.getsockname()[1]
         self.process, self.text, self.seen, self.changes = None, "", 0, {}
+        self.usb_c, self.asked_usb_c = False, False
 
     def serial(self, *serials):
         shutil.rmtree(self.root / "usb", ignore_errors=True)
@@ -222,6 +224,8 @@ class Computer:
         return self.visit(f"/callback?{answer}&state={query['state']}")
 
     def to_the_key(self):
+        if not self.asked_usb_c:
+            self.sees("experiment").sees("Turn on USB-C headphones?").types("y\n" if self.usb_c else "\n")
         self.sees("Press Return to go on").types("\n")
         return self
 
@@ -297,7 +301,7 @@ def a_check_changes_nothing(computer):
     assert found == {
         "package": "ok", "kindle": "connected", "model": "paperwhite 11", "firmware": "5.19.2",
         "firmware_tried": True, "jailbreak": "signs found", "free_mb": 390, "missing_mb": 0,
-        "spindle": "not installed", "key": "missing", "sign_in": "unknown", "next": "install",
+        "spindle": "not installed", "key": "missing", "sign_in": "unknown", "usb_c": "off", "next": "install",
         "say": "Run the installer in a Terminal.",
     }, found
     assert computer.check(package=False)["package"] == "none"
@@ -332,6 +336,32 @@ def a_check_changes_nothing(computer):
     (computer.volumes / "Kindle 1/documents").mkdir(parents=True)
     (computer.volumes / "Kindle 1/system").mkdir()
     assert computer.check()["next"] == "connect one"
+
+
+def usb_c_headphones_are_a_choice(computer):
+    """Off by default, and only offered where the add-on fits."""
+    marker = "spindle/usb-c.txt"
+    computer.plug().start().installs()
+    text = computer.ends()
+    assert marker not in computer.is_installed() and "tried on one Paperwhite" in text
+    computer.plug_again()
+    computer.usb_c = True
+    computer.start().to_the_key().sees("still has the key").pastes("Key:", "\n")
+    computer.agrees(computer.page(0))
+    computer.ends()
+    assert "delete this file" in computer.is_installed()[marker]
+    computer.plug_again()
+    assert computer.check()["usb_c"] == "on"
+    for path in (computer.kindle / "spindle").glob("*.txt"):
+        path.unlink()
+    for version in ("5.19.3", "5.19"):
+        (computer.kindle / "system/version.txt").write_text(f"Kindle {version} (4410 030)\n")
+        assert computer.check()["usb_c"] == "not possible"
+        computer.asked_usb_c = True
+        computer.start().to_the_key()
+        assert "USB-C" not in computer.ends()
+        assert marker not in computer.is_installed()
+        computer.plug_again()
 
 
 def the_wrong_kindle_is_left_alone(computer):
@@ -468,7 +498,7 @@ def a_second_run_updates_and_repairs(computer):
     before = kept.stat().st_ino
     computer.start().sees("already on it and complete").to_the_key().sees("What is left to do")
     text = computer.ends()
-    assert "Copying" not in text and "Key:" not in text and "phone" not in text, text
+    assert "Copying" not in text and "Key:" not in text and "On your phone" not in text, text
     computer.plug_again()
     shutil.rmtree(computer.package)
     make_package(computer.package, "2")

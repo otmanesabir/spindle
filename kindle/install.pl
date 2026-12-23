@@ -326,6 +326,9 @@ sub look {
     $seen{key} = $seen{entered}{soloist_key} ? 'waiting' : !$seen{copied} ? 'missing'
         : $seen{asks} || !-e "$folder/setup.txt" ? 'used'
         : defined $took_key ? ($took_key ? 'used' : 'missing') : 'unclear';
+    # The add-on for USB-C headphones fits this model with this software only.
+    $seen{usb_c} = $seen{model} eq 'other' || ($seen{firmware} // '') ne $tried_firmware ? 'not possible'
+        : -f "$folder/usb-c.txt" ? 'on' : 'off';
     $seen{signed} = -f "$folder/sign-in.txt" || -f "$folder/sign-in-code.txt";
     my $need = $seen{key} =~ /used|unclear/ ? 1000 : $music_kb + 1000;
     if (defined $package) {
@@ -384,7 +387,7 @@ sub check {
             firmware_tried => \(($seen->{firmware} // '') eq $tried_firmware ? 'true' : 'false'),
             jailbreak => $seen->{jailbreak} ? 'signs found' : 'no signs found',
             free_mb => \int($seen->{free} / 1024), missing_mb => \mb($seen->{missing}),
-            spindle => $seen->{spindle}, key => $seen->{key}, sign_in => $sign_in;
+            spindle => $seen->{spindle}, key => $seen->{key}, sign_in => $sign_in, usb_c => $seen->{usb_c};
         @next = $seen->{model} eq 'other' ? ('stop', 'This is another Kindle model. Spindle was made for the Paperwhite 11 only.')
             : !$seen->{jailbreak} && $seen->{key} ne 'used' ? ('jailbreak', $jailbreak_text)
             : $seen->{missing} ? ('free space', space_text($seen))
@@ -645,8 +648,24 @@ sub approve {
         : $seen->{spindle} eq 'not installed' ? 'This copies Spindle to the Kindle: the folder spindle and documents/Spindle.sh.'
         : 'This renews the copy of Spindle on the Kindle. Your sign-in stays.';
     print "\n$what Your books are not touched, and the installer can remove Spindle again.\n";
+    ask_usb_c($mine) if $seen->{usb_c} eq 'off';
     ask('Press Return to go on, or Control-C to stop.');
     $mine->{approved} = 1;
+}
+
+sub ask_usb_c {
+    my ($mine) = @_;
+    print "\nUSB-C headphones are an experiment. The Kindle has no support for them, so Spindle loads an add-on\n",
+        "into its memory while it is open. No system file is changed. It was tried on one Paperwhite of the\n",
+        "11th generation with $tried_firmware, for a few seconds. Bluetooth works without it.\n";
+    $mine->{usb_c} = agreed('Turn on USB-C headphones?') ? 'on' : 'off';
+}
+
+sub set_usb_c {
+    my ($drive, $mine) = @_;
+    my $file = "$drive/spindle/usb-c.txt";
+    return erase($file) if $mine->{usb_c} ne 'on';
+    put($file, "USB-C headphones are turned on. To turn them off, delete this file or run the installer again.\n");
 }
 
 sub copy_package {
@@ -697,6 +716,7 @@ sub install_on {
         write_setup("$drive/spindle", $mine);
     }
     copy_package($seen, $mine->{package});
+    set_usb_c($drive, $mine) if defined $mine->{usb_c};
     sign_in($seen, $mine);
     eject($drive);
 }
