@@ -14,7 +14,7 @@ jobs:
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends gcc-arm-linux-gnueabihf \
-            libc6-dev-armhf-cross libpulse-dev pkg-config qemu-user shellcheck x11-apps xdotool xvfb
+            libc6-dev-armhf-cross libpulse-dev pkg-config qemu-user qemu-user-binfmt shellcheck x11-apps xdotool xvfb
       - run: make verify
       - run: |
           cargo install --quiet --locked cargo-audit cargo-deny
