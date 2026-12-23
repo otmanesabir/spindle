@@ -37,13 +37,14 @@ Then ask, in one message, only what is still open:
 
 ## 2. Check
 
-There is no public download yet. In a copy of the repository, on the computer the Kindle is
-connected to, `target/spindle-kindle` must exist. If it does not, build it with `make package`
-(Linux, see Build in the README) or ask the person for a built one. Then:
+On the computer the Kindle is connected to, run:
 
 ```
-perl kindle/install.pl --check --package target/spindle-kindle
+perl -e "$(curl -fsSL https://github.com/otmanesabir/spindle/releases/latest/download/install.pl)" -- --check
 ```
+
+To use a build of your own instead, run `perl kindle/install.pl --check --package target/spindle-kindle`
+in the repository, and leave out `--check` in step 3. CONTRIBUTING.md says how to build it.
 
 It asks nothing, changes nothing and prints one line of JSON. Pass on `say` in your own words and
 act on `next`:
@@ -69,11 +70,11 @@ missing or damaged, or the drive is not one of a Kindle.
 
 ## 3. Install
 
-Ask the person to open a Terminal window themselves and run this from the same folder. This one
-command does everything. An install that was interrupted goes on where it was.
+Ask the person to open a Terminal window themselves and run this. This one command does everything.
+An install that was interrupted goes on where it was.
 
 ```
-perl kindle/install.pl --package target/spindle-kindle
+perl -e "$(curl -fsSL https://github.com/otmanesabir/spindle/releases/latest/download/install.pl)"
 ```
 
 On a Kindle that has Spindle, it asks what to do:
@@ -136,6 +137,6 @@ For anything else, read [troubleshooting](../../docs/troubleshooting.md). `spind
 
 ## Remove
 
-Ask first. The person then runs the command from step 3 and chooses 4 (or runs
-`perl kindle/install.pl --remove`, which needs no package), unplugs the Kindle and taps **Uninstall Spindle** in its library. Only that tap removes the program and the sign-in.
+Ask first. The person then runs the command from step 3, chooses 4, unplugs the Kindle and taps
+**Uninstall Spindle** in its library. Only that tap removes the program and the sign-in.
 Check that both Spindle entries are gone from the library.

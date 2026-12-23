@@ -1,5 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
-- First version.
+First version, for the Kindle Paperwhite 11.
+
+- Plays Spotify through Bluetooth headphones, also while reading.
+- Shows playlists, albums and recently played music after signing in on a computer.
+- USB-C headphones on firmware 5.19.2, as an experiment that is off by default.
+- One command to install, update, sign in again, repair and remove.
