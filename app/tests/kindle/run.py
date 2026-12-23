@@ -530,9 +530,9 @@ def an_update_that_goes_wrong_changes_nothing(kindle):
             kindle.tap((250, 735))  # where the button of an offer is
             time.sleep(0.5)
             assert not any("zip" in r[2] for r in kindle.requests[asked:]), f"{what}: it was offered"
+        wait(lambda: not list(kindle.home.glob("*.zip")), f"{what}: the download to be deleted")
+        wait(lambda: not (kindle.drive / "update").exists(), f"{what}: the staging folder to be deleted")
         assert on_the_drive(kindle) == files, f"{what}: the drive was changed"
-        assert not list(kindle.home.glob("*.zip")), f"{what}: the download was left"
-        assert not (kindle.drive / "update").exists(), f"{what}: a part was left"
         before = kindle.sound()
         wait(lambda: kindle.sound() > before, f"{what}: music")
         kindle.tap((100, 84))

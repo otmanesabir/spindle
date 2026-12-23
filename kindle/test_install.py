@@ -870,7 +870,7 @@ def another_kindle_is_never_written_to(computer):
     before = swaps("Key:")
     computer.types(KEY + "\n").pastes("Client ID:", CLIENT + "\n")
     refuses(before)
-    computer.start().sees("This copies").types("\n")
+    computer.start().sees("This copies").types("\n").sees("recommended setup").types("\n")
     before = swaps("Press Return to go on")
     computer.types("\n")
     refuses(before)

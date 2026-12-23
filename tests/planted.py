@@ -93,7 +93,7 @@ BUGS = [
     ("app/src/kindle.rs", "        match there || change.make() {", "        match again || change.make() {", "bluetooth_is_switched_on_again"),
     ("app/src/app.rs", "            true => self.playing_since.max(self.heard),", "            true => None,", "a_player_hangs_while_playing"),
     ("app/src/audio.rs", "                quiet_since = Some(Instant::now());\n                let bound", "                quiet_since = None;\n                let bound", "sound_runs_dry"),
-    ("app/src/run.rs", "                self.askers.retain(control::waits);\n", "", "many_taps_leave_nothing_open"),
+    ("app/src/run.rs", "self.askers.retain(control::waits);\n                self.askers.push(asker);", "self.askers.push(asker);", "many_taps_leave_nothing_open"),
     ("app/src/app.rs", "self.pairing_since = (self.setup == Setup::Pairing).then_some(now);", "self.pairing_since = None;", "nobody_pairs"),
     ("app/src/run.rs", "    install::tidy(paths);\n", "", "a_download_was_cut_short"),
     ("app/src/run.rs", "    let _ = settings::erase(&drive.join(\"setup.txt.new\"));\n", "", "a_download_was_cut_short"),
