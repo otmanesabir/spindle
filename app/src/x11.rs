@@ -179,9 +179,13 @@ pub fn open(title: &str) -> io::Result<(Window, Events)> {
 }
 
 impl Window {
-    /// Brings the window back in front of the browser.
+    pub fn hide(&self) -> io::Result<()> {
+        Message::new(10, 0).long(self.window).send(&self.stream)
+    }
+
+    /// Brings the window back in front of everything else.
     pub fn raise(&self) -> io::Result<()> {
-        Message::new(10, 0).long(self.window).send(&self.stream)?;
+        self.hide()?;
         Message::new(8, 0).long(self.window).send(&self.stream)
     }
 

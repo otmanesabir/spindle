@@ -68,8 +68,9 @@ pub enum Effect {
     LoadArtwork(String),
     FindActiveDevice,
     StayAwake,
-    /// Puts Spindle in front of the browser again.
+    /// Puts Spindle in front of everything else.
     ComeForward,
+    Hide,
     /// Lets Spotify apps on the same Wi-Fi find this device, or stops that.
     Pairing(bool),
     SetUp,
@@ -89,6 +90,7 @@ pub struct App {
     paused_at: Option<Instant>,
     awake_at: Option<Instant>,
     warned: bool,
+    hidden: bool,
     shelves: [Option<(Instant, Vec<Collection>)>; 3],
 }
 
@@ -167,6 +169,7 @@ impl App {
             paused_at: None,
             awake_at: None,
             warned: false,
+            hidden: false,
             shelves: [None, None, None],
         }
     }
@@ -292,6 +295,12 @@ impl App {
             },
             Action::SignIn => vec![Effect::SignIn],
             Action::SaveReport => vec![Effect::SaveReport],
+            // Music goes on while the owner reads. Closing Spindle when it is quiet ends it.
+            Action::Quit if sounding => {
+                self.hidden = true;
+                self.model.view = View::Playing;
+                vec![Effect::Hide]
+            }
             Action::Quit => vec![Effect::Quit],
         }
     }
@@ -544,8 +553,16 @@ impl App {
         vec![Effect::StayAwake]
     }
 
+    pub fn show_again(&mut self) -> Vec<Effect> {
+        self.hidden = false;
+        vec![Effect::ComeForward]
+    }
+
     /// Called whenever `next_tick` has passed.
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        if self.hidden && self.may_sleep(now) {
+            return vec![Effect::Quit];
+        }
         match self.awake_at {
             Some(at) if now.duration_since(at) < STAY_AWAKE_EVERY => Vec::new(),
             _ => self.stay_awake(now),
@@ -558,7 +575,11 @@ impl App {
             let into = self.model.player.elapsed(now).as_millis() % TICK.as_millis();
             return Some(TICK - Duration::from_millis(into as u64) + Duration::from_millis(5));
         }
-        (!self.may_sleep(now)).then_some(STAY_AWAKE_EVERY)
+        let left = self.paused_at.map(|at| PAUSE_LIMIT.saturating_sub(now.duration_since(at)));
+        match self.may_sleep(now) {
+            true => self.hidden.then_some(Duration::ZERO),
+            false => Some(left.unwrap_or(STAY_AWAKE_EVERY).min(STAY_AWAKE_EVERY)),
+        }
     }
 }
 
@@ -618,6 +639,22 @@ mod tests {
         assert_eq!(app.handle(sleeping(), paused + seconds(599)), [Effect::StayAwake]);
         assert_eq!(app.handle(sleeping(), paused + seconds(600)), []);
         assert_eq!(app.next_tick(paused + seconds(600)), None);
+    }
+
+    #[test]
+    fn closing_keeps_the_music_and_ends_ten_minutes_after_it_stops() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        assert_eq!(app.act(Action::Quit, now), [Effect::Hide]);
+        assert_eq!(app.show_again(), [Effect::ComeForward]);
+        app.act(Action::Quit, now);
+        let headphones = Event::Kindle(kindle::Event::Headphones(false));
+        assert_eq!(app.handle(headphones, now), [Effect::Pause]);
+        assert_eq!(app.next_tick(now + seconds(500)), Some(seconds(100)));
+        assert_ne!(app.tick(now + seconds(599)), [Effect::Quit]);
+        assert_eq!(app.tick(now + seconds(600)), [Effect::Quit]);
+        let mut quiet = App::new();
+        assert_eq!(quiet.act(Action::Quit, now), [Effect::Quit]);
     }
 
     #[test]

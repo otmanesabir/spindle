@@ -1,0 +1,104 @@
+//! Lets a tap on the Spindle book reach the player that is already running.
+//!
+//! The Kindle kills whatever a tapped book started as soon as the owner goes elsewhere. So the tap
+//! only asks: the player runs on its own, and the asker waits for as long as the window is shown.
+
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
+
+const SHOW: u8 = b'o';
+const STOP: u8 = b'x';
+
+pub enum Request {
+    /// Show the window. The asker waits until the connection closes.
+    Show(UnixStream),
+    Stop(UnixStream),
+}
+
+/// Fails if another player is already running.
+pub fn listen(path: &Path, act: impl Fn(Request) + Send + 'static) -> io::Result<()> {
+    if UnixStream::connect(path).is_ok() {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse, "Spindle is already running"));
+    }
+    let _ = std::fs::remove_file(path);
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    thread::Builder::new().name("control".into()).spawn(move || {
+        for mut asker in listener.incoming().flatten() {
+            let mut request = [0];
+            let _ = asker.set_read_timeout(Some(Duration::from_secs(1)));
+            match asker.read(&mut request) {
+                Ok(1) if request[0] == SHOW => act(Request::Show(asker)),
+                Ok(1) if request[0] == STOP => act(Request::Stop(asker)),
+                _ => {}
+            }
+        }
+    })?;
+    Ok(())
+}
+
+/// Sends a request and waits until it has been dealt with.
+fn ask(mut player: UnixStream, request: u8) -> io::Result<()> {
+    player.write_all(&[request])?;
+    let _ = player.read(&mut [0]);
+    Ok(())
+}
+
+pub fn stop(path: &Path) -> io::Result<()> {
+    match UnixStream::connect(path) {
+        Ok(player) => ask(player, STOP),
+        Err(_) => Ok(()),
+    }
+}
+
+/// Shows the running player, or starts one that outlives this process.
+pub fn open(path: &Path) -> io::Result<()> {
+    if let Ok(player) = UnixStream::connect(path) {
+        return ask(player, SHOW);
+    }
+    detached("guard")?.spawn()?;
+    for _ in 0..100 {
+        if let Ok(player) = UnixStream::connect(path) {
+            return ask(player, SHOW);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(io::Error::other("Spindle did not start"))
+}
+
+fn detached(task: &str) -> io::Result<Command> {
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+    let mut command = Command::new(std::env::current_exe()?);
+    command.arg(task).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe and only affects the new process.
+    unsafe {
+        command.pre_exec(|| {
+            setsid();
+            Ok(())
+        });
+    }
+    Ok(command)
+}
+
+/// Holds a lock until the process ends, so two guards never work at the same time.
+pub fn lock(path: &Path) -> io::Result<std::fs::File> {
+    unsafe extern "C" {
+        fn flock(file: i32, operation: i32) -> i32;
+    }
+    const EXCLUSIVE_NOW: i32 = 2 | 4;
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(path)?;
+    // SAFETY: the descriptor stays open for the whole call.
+    match unsafe { flock(file.as_raw_fd(), EXCLUSIVE_NOW) } {
+        0 => Ok(file),
+        _ => Err(io::Error::new(io::ErrorKind::AddrInUse, "Spindle is already running")),
+    }
+}

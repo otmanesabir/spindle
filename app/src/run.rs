@@ -13,7 +13,7 @@ use crate::settings::{self, Account, Folder};
 use crate::spotify::Spotify;
 use crate::ui::{self, Screen};
 use crate::x11::{self, Window};
-use crate::{install, jpeg, report};
+use crate::{control, install, jpeg, report};
 use std::ffi::c_void;
 use std::io::{self, Read};
 use std::os::fd::IntoRawFd;
@@ -34,6 +34,7 @@ const FLASH: Duration = Duration::from_millis(120);
 enum Message {
     App(Event),
     Window(x11::Event),
+    Control(control::Request),
     Stop,
 }
 
@@ -100,6 +101,10 @@ pub fn changes(folder: &Folder) -> Changes {
 pub fn run(places: Places) -> io::Result<()> {
     let (events, received) = channel();
     stop_on_signals(events.clone())?;
+    let asked = events.clone();
+    control::listen(&places.folder.path("control.socket"), move |request| {
+        let _ = asked.send(Message::Control(request));
+    })?;
     let mut changes = changes(&places.folder);
     changes.undo(|_| true);
     let output = match std::env::var_os("SPINDLE_SOUND_FILE") {
@@ -136,6 +141,7 @@ pub fn run(places: Places) -> io::Result<()> {
         artwork: None,
         pressed: None,
         visible: true,
+        askers: Vec::new(),
         fonts: Fonts::new(),
         device: Worker::start("device")?,
         library: Worker::start("library")?,
@@ -152,6 +158,7 @@ pub fn run(places: Places) -> io::Result<()> {
     }
     shared.changes.lock().unwrap().undo(|_| true);
     let _ = std::fs::remove_file(&shared.places.paths.socket);
+    let _ = std::fs::remove_file(shared.places.folder.path("control.socket"));
     note("stopped");
     result
 }
@@ -164,6 +171,8 @@ struct Runner {
     artwork: Option<usize>,
     pressed: Option<(Rect, Action)>,
     visible: bool,
+    /// Taps on the Spindle book, which wait for as long as the window is shown.
+    askers: Vec<UnixStream>,
     fonts: Fonts,
     device: Worker,
     library: Worker,
@@ -214,6 +223,14 @@ impl Runner {
         let now = Instant::now();
         let effects = match message {
             Message::Stop | Message::Window(x11::Event::Close) => return false,
+            Message::Control(control::Request::Stop(asker)) => {
+                self.askers.push(asker);
+                return false;
+            }
+            Message::Control(control::Request::Show(asker)) => {
+                self.askers.push(asker);
+                self.app.show_again()
+            }
             Message::App(event) => self.app.handle(event, now),
             Message::Window(x11::Event::Resize(width, height)) => {
                 (self.window.width, self.window.height) = (width, height);
@@ -335,6 +352,11 @@ impl Runner {
                 }
                 Effect::Shuffle(on) => {
                     shared.engine().map(|engine| engine.shuffle(on));
+                }
+                Effect::Hide => {
+                    let _ = self.window.hide();
+                    self.visible = false;
+                    self.askers.clear();
                 }
                 Effect::ComeForward => {
                     let _ = self.window.raise();

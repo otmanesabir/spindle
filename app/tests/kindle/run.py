@@ -161,7 +161,7 @@ class Kindle:
 
     def start(self):
         self.process = subprocess.Popen(
-            [PROGRAM], env=self.environment, stderr=open(self.root / "errors", "a")
+            [PROGRAM, "run"], env=self.environment, stderr=open(self.root / "errors", "a")
         )
         return self
 
@@ -235,7 +235,7 @@ def wait(condition, what, limit=10.0):
 def alive(pid):
     try:
         return pathlib.Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
@@ -439,10 +439,55 @@ def killed_spindle_leaves_nothing_behind(kindle):
     assert not (kindle.home / "changes").exists()
 
 
+def music_goes_on_while_reading(kindle):
+    """Taps the book, closes the window, and is force-closed by the Kindle as it does for books."""
+    def tap_book():
+        return subprocess.Popen([PROGRAM], env=kindle.environment, start_new_session=True)
+
+    kindle.set("BTstate", "0")
+    book = tap_book()
+    kindle.start = lambda: None
+    playing(kindle)
+    book.kill()
+    book.wait()
+    before = kindle.sound()
+    wait(lambda: kindle.sound() > before + 100_000, "music after the Kindle closed the book")
+
+    book = tap_book()
+    time.sleep(0.5)
+    kindle.tap(CLOSE)
+    assert book.wait(5) == 0
+    assert set(kindle.picture()) == {0}, "the window is still shown"
+    before = kindle.sound()
+    wait(lambda: kindle.sound() > before + 100_000, "music while reading")
+    assert len(kindle.lines("starts")) == 1, "a second player was started"
+
+    book = tap_book()
+    wait(lambda: set(kindle.picture()) != {0}, "the window again")
+    run = subprocess.run(["pgrep", "-f", f"{PROGRAM.name} run$"], capture_output=True, text=True)
+    ours = [p for p in run.stdout.split() if str(kindle.home).encode() in
+            pathlib.Path(f"/proc/{p}/environ").read_bytes()]
+    os.kill(int(ours[-1]), signal.SIGKILL)
+    wait(lambda: kindle.lines("BTstate") == ["0"], "the guard to put Bluetooth back")
+    book.wait(5)
+
+
+def stop_ends_everything(kindle):
+    kindle.set("BTstate", "0")
+    playing(kindle)
+    subprocess.run([PROGRAM, "stop"], env=kindle.environment, check=True, timeout=10)
+    assert kindle.process.wait(2) == 0
+    assert kindle.lines("BTstate") == ["0"]
+    assert not list(kindle.home.glob("*.socket"))
+
+
 def closing_puts_everything_back(kindle):
     kindle.set("BTstate", "0")
     playing(kindle)
     engine = kindle.lines("starts")[-1]
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+    time.sleep(0.3)
     kindle.tap(CLOSE)
     assert kindle.process.wait(10) == 0
     assert not alive(engine), "the player still runs"

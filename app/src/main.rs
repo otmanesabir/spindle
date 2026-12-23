@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod control;
 mod draw;
 mod engine;
 mod font;
@@ -38,27 +39,50 @@ fn places() -> std::io::Result<run::Places> {
     Ok(run::Places { paths, folder: settings::Folder::open(home)?, drive })
 }
 
+fn restore(folder: &settings::Folder) -> std::io::Result<()> {
+    match run::changes(folder).undo(|_| true) {
+        true => Ok(()),
+        false => Err(std::io::Error::other("something could not be put back")),
+    }
+}
+
+/// Runs the player and tidies up after it, however it ends.
+fn guard(folder: &settings::Folder) -> std::io::Result<()> {
+    let _lock = control::lock(&folder.path("lock"))?;
+    let status = std::process::Command::new(std::env::current_exe()?).arg("run").status()?;
+    if !status.success() {
+        report::start(folder.path("log.txt"))?;
+        report::note(&format!("the player ended early: {status}"));
+    }
+    restore(folder)
+}
+
 fn main() -> ExitCode {
     let task = std::env::args().nth(1);
-    let result = places().and_then(|places| match task.as_deref() {
-        None => {
-            report::start(places.folder.path("log.txt"))?;
-            report::note("started");
-            run::run(places)
+    let result = places().and_then(|places| {
+        let control = places.folder.path("control.socket");
+        match task.as_deref() {
+            None | Some("open") => control::open(&control),
+            Some("stop") => control::stop(&control),
+            Some("guard") => guard(&places.folder),
+            Some("run") => {
+                report::start(places.folder.path("log.txt"))?;
+                report::note("started");
+                run::run(places)
+            }
+            Some("restore") => restore(&places.folder),
+            Some("report") => {
+                report::start(places.folder.path("log.txt"))?;
+                report::save(&places.drive, &places.paths)
+            }
+            Some("version") => {
+                println!("{}", env!("CARGO_PKG_VERSION"));
+                Ok(())
+            }
+            Some(_) => {
+                Err(std::io::Error::other("usage: spindle [open|stop|restore|report|version]"))
+            }
         }
-        Some("restore") => match run::changes(&places.folder).undo(|_| true) {
-            true => Ok(()),
-            false => Err(std::io::Error::other("something could not be put back")),
-        },
-        Some("report") => {
-            report::start(places.folder.path("log.txt"))?;
-            report::save(&places.drive, &places.paths)
-        }
-        Some("version") => {
-            println!("{}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        Some(_) => Err(std::io::Error::other("usage: spindle [restore|report|version]")),
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
