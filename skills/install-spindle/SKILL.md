@@ -1,0 +1,112 @@
+---
+name: install-spindle
+description: Installs, updates, repairs or removes Spindle, a Spotify player for a jailbroken Kindle Paperwhite (11th generation), together with the person who owns the Kindle. Use when someone wants Spindle or Spotify on their Kindle, or when their Spindle does not start, sign in or play.
+license: MIT
+compatibility: Needs a Mac or a Linux desktop with perl, the Kindle on a USB cable, and a person at a Terminal window.
+---
+
+# Install Spindle
+
+You check and explain. The person runs the installer, because it asks for things you must not see.
+
+## Never
+
+- Never ask for, read or repeat a Spotify password, the Soloist key or a sign-in code. The key goes
+  into the Terminal window, never into the chat. Do not open `spindle/setup.txt`,
+  `spindle/sign-in.txt` or `spindle/sign-in-code.txt` on the Kindle.
+- Never run the installer without `--check` yourself, and do not type into it for the person.
+- Never accept Spotify's terms or press Agree for the person.
+- Never jailbreak a Kindle, delete files on it, reset it or update its software. Stop and ask before
+  anything else that cannot be undone, including `--remove`.
+
+## 1. What is needed
+
+If the Kindle is already connected, do step 2 first: it changes nothing and answers part of this.
+Then ask, in one message, only what is still open:
+
+- A Kindle Paperwhite, 11th generation (2021, 6.8 inch). Other models are not supported.
+- It is already jailbroken. If not, that is their decision and has risks. Give them the official
+  guide, https://kindlemodding.org/jailbreaking/SpiderCat/, and stop here. Do not explain the steps.
+- Spotify Premium.
+- Bluetooth headphones, paired in the Kindle's settings. USB-C headphones are not supported yet; do
+  not suggest a USB-C adapter. Wired headphones can be used with a small Bluetooth receiver that
+  has a headphone jack.
+
+## 2. Check
+
+There is no public download yet. In a copy of the repository, on the computer the Kindle is
+connected to, `target/spindle-kindle` must exist. If it does not, build it with `make package`
+(Linux, see Build in the README) or ask the person for a built one. Then:
+
+```
+perl kindle/install.pl --check --package target/spindle-kindle
+```
+
+It asks nothing, changes nothing and prints one line of JSON. Pass on `say` in your own words and
+act on `next`:
+
+| `next` | What to do |
+| --- | --- |
+| `connect` | Ask the person to connect the Kindle with a cable that carries data, and to wake it up. Check again. |
+| `connect one` | Ask them to leave only one Kindle connected. |
+| `allow access` | On a Mac, they allow Removable Volumes for the program you run in, under System Settings, Privacy & Security, Files and Folders. On Linux, they open the Kindle in the file manager. |
+| `stop` | It is another model. Stop. |
+| `jailbreak` | No sign of a jailbreak. Ask. If it is jailbroken, go on; the installer asks once more. If not, stop as above. |
+| `free space` | `missing_mb` is what is missing. The person chooses what to delete. Never delete anything yourself, also not files that look like fillers. |
+| `install` | Go to step 3. |
+| `sign in` | Installed, and Spindle waits for the sign-in. Go to step 3. |
+| `open` | Nothing left to do on the computer. Go to step 4. |
+
+`model` can be `unknown`: ask which model it is. `firmware_tried` is `false` for software Spindle has
+not been tried with: say so. If there is no JSON but a sentence, the package is missing or damaged.
+
+## 3. Install
+
+Ask the person to open a Terminal window themselves and run this from the same folder. The same
+command also updates, repairs and finishes an install that was interrupted.
+
+```
+perl kindle/install.pl --package target/spindle-kindle
+```
+
+Tell them what will come:
+
+1. It names what it found and waits for Return.
+2. Spotify's key page opens. They sign in, read the terms, create a key and paste it into the
+   Terminal. It stays invisible, and only the number of characters is shown.
+3. A page for a Spotify app opens. They fill in the three values the Terminal shows, accept the
+   terms, save, and paste the Client ID.
+4. Spotify asks for access. They press Agree. This is only for the library: with `s` and Return they
+   can skip it, and music chosen on the phone plays anyway.
+5. The Kindle is ejected.
+
+If the cable comes out, they connect it again and it goes on.
+
+| What they see | What to do |
+| --- | --- |
+| That does not look like the key | Copy the key itself, not the page address, and paste again. |
+| "Invalid client" in the browser | Type `c` and Return, then paste the Client ID from the app's page again. |
+| The redirect address is wrong | Add `http://127.0.0.1:8898/callback` to the app at developer.spotify.com/dashboard, then press Return in the Terminal. |
+| Another program uses port 8898 | Close other sign-in windows, then press Return. |
+| The Kindle is full | Go back to `free space` above, then run the command again. |
+| Eject the Kindle yourself | Close windows that show the Kindle's files, then eject it as usual. |
+
+## 4. Finish on the Kindle
+
+The person unplugs the Kindle and taps **Spindle** in its library, within a few minutes if they have
+just signed in. It downloads Spotify's player over Wi-Fi. Then, on a phone in the same Wi-Fi, they
+start a song in Spotify and choose **Spindle** as the device.
+
+It works when they hear music and, if they signed in, see their playlists on the Kindle. Ask; you
+cannot see it. If Spindle says that the key was not accepted, they connect the Kindle and run the
+command from step 3 again, with a new key. If it asks to sign in, they do the same and only
+press Agree.
+
+For anything else, read [troubleshooting](../../docs/troubleshooting.md). `spindle/report.txt` and
+`spindle/install.txt` on the Kindle hold nothing private, and you may read them.
+
+## Remove
+
+Ask first. The person then runs `perl kindle/install.pl --remove` in their Terminal, unplugs the
+Kindle and taps **Uninstall Spindle** in its library. Only that tap removes the program and the sign-in.
+Check that both Spindle entries are gone from the library.
