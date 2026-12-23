@@ -1,18 +1,18 @@
-SYSROOT ?= $(HOME)/code/spindle-work/sysroot
-ARM_LIBS := $(SYSROOT)/trixie/usr/lib/arm-linux-gnueabihf
+ARM_LIBS := target/check/arm
 ARM_RUN := qemu-arm -cpu cortex-a7 $(ARM_LIBS)/ld-linux-armhf.so.3 --library-path $(ARM_LIBS)
 CLIENT_FLAGS := -Wall -Wextra -Werror -O1 bridge/tests/client.c -lm
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-gcc
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: verify lint unit bridge bridge-arm kindle kindle-arm
+.PHONY: verify lint unit bridge bridge-arm kindle kindle-arm package installer
 
-verify: lint unit bridge bridge-arm kindle kindle-arm
+verify: lint unit bridge bridge-arm kindle kindle-arm installer
 
 lint:
 	cargo fmt --check
 	cargo clippy -q --all-targets -- -D warnings
+	shellcheck -s sh kindle/*.sh
 
 unit:
 	cargo test -q
@@ -25,8 +25,11 @@ bridge:
 
 bridge-arm:
 	cargo build -q --release -p spindle-bridge --target armv7-unknown-linux-gnueabihf
-	@mkdir -p target/check
-	arm-linux-gnueabihf-gcc -I$(SYSROOT)/pulse/usr/include -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -o target/check/client-arm $(CLIENT_FLAGS)
+	@mkdir -p target/check/include
+	@ln -sfn "$$(pkg-config --variable=includedir libpulse)/pulse" target/check/include/pulse
+	python3 kindle/package.py libraries $(ARM_LIBS)
+	@chmod +x $(ARM_LIBS)/ld-linux-armhf.so.3
+	arm-linux-gnueabihf-gcc -Itarget/check/include -D_FILE_OFFSET_BITS=64 -D_TIME_BITS=64 -o target/check/client-arm $(CLIENT_FLAGS)
 	python3 bridge/tests/run.py $(ARM_RUN) target/check/client-arm target/armv7-unknown-linux-gnueabihf/release/libpulse.so
 
 kindle:
@@ -40,3 +43,19 @@ kindle-arm:
 	@printf '#!/bin/sh\nexec qemu-arm -cpu cortex-a7 "%s" "$$@"\n' "$(CURDIR)/target/armv7-unknown-linux-musleabihf/debug/spindle" > target/check/spindle-arm
 	@chmod +x target/check/spindle-arm
 	python3 app/tests/kindle/run.py target/check/spindle-arm
+
+package:
+	cargo build -q --release -p spindle --target armv7-unknown-linux-musleabihf
+	cargo build -q --release -p spindle-bridge --target armv7-unknown-linux-gnueabihf
+	python3 kindle/package.py target/armv7-unknown-linux-musleabihf/release/spindle target/armv7-unknown-linux-gnueabihf/release/libpulse.so target/spindle-kindle
+
+# Set KINDLE_ROOT to an unpacked firmware to also use the Kindle's own shell.
+installer: package
+	cargo build -q -p spindle
+	python3 kindle/test.py target/spindle-kindle target/debug/spindle
+ifdef KINDLE_ROOT
+	@mkdir -p target/check/kindle
+	@ln -sfn $(KINDLE_ROOT)/lib target/check/kindle/lib
+	@ln -sfn $(KINDLE_ROOT)/usr target/check/kindle/usr
+	python3 kindle/test.py target/spindle-kindle target/debug/spindle qemu-arm -cpu cortex-a7 -L target/check/kindle $(KINDLE_ROOT)/bin/busybox sh
+endif

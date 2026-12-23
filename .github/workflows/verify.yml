@@ -1,0 +1,22 @@
+name: verify
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends gcc-arm-linux-gnueabihf \
+            libc6-dev-armhf-cross libpulse-dev pkg-config qemu-user shellcheck x11-apps xdotool xvfb
+      - run: make verify
+      - run: |
+          cargo install --quiet --locked cargo-audit cargo-deny
+          cargo audit
+          cargo deny check

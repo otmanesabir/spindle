@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Builds the folder an owner copies to their Kindle, and a zip of it.
+
+usage: package.py <spindle program> <libpulse.so.0> <output folder>
+       package.py libraries <folder>     only fetches the C library files
+
+Spotify's player needs a newer C library than the Kindle has. The files below are Debian's own
+builds, fetched from Debian's permanent archive and checked against fixed checksums.
+"""
+
+import hashlib
+import pathlib
+import shutil
+import subprocess
+import sys
+import urllib.request
+import zipfile
+
+ARCHIVE = "https://snapshot.debian.org/archive/debian/20261220T000000Z/pool/main/"
+PACKAGES = {
+    "g/glibc/libc6_2.41-12+deb13u5_armhf.deb": (
+        "2061abc005d078226a3be33e11e2e422f712827833eedd81fae55b203f792604",
+        ["ld-linux-armhf.so.3", "libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2",
+         "librt.so.1", "libresolv.so.2"],
+    ),
+    "g/gcc-14/libatomic1_14.2.0-19_armhf.deb": (
+        "e4a4dc17913ded43f2a8571f9c8c214d05534632fc5a41705d6b39acd8d5f4a4", ["libatomic.so.1"],
+    ),
+    "g/gcc-14/libgcc-s1_14.2.0-19_armhf.deb": (
+        "25910c3a0bce3985e388de445244578b7922dc670c9bba1c8673779b89447873", ["libgcc_s.so.1"],
+    ),
+}
+HERE = pathlib.Path(__file__).resolve().parent
+CACHE = HERE.parent / "target/libraries"
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def fetch(name, wanted):
+    path = CACHE / pathlib.Path(name).name
+    if not path.exists() or digest(path) != wanted:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(ARCHIVE + name, timeout=60) as reply:
+            path.write_bytes(reply.read())
+    if digest(path) != wanted:
+        path.unlink()
+        sys.exit(f"{name} does not have the expected checksum")
+    folder = CACHE / path.stem
+    if not folder.exists():
+        subprocess.run(["dpkg-deb", "-x", path, folder], check=True)
+    return folder
+
+
+def libraries(player):
+    """Puts the C library files into a folder and returns where their licences are."""
+    player.mkdir(parents=True, exist_ok=True)
+    texts = []
+    for name, (wanted, files) in PACKAGES.items():
+        folder = fetch(name, wanted)
+        for file in files:
+            shutil.copyfile((folder / "usr/lib/arm-linux-gnueabihf" / file).resolve(), player / file)
+        texts += folder.glob("usr/share/doc/*/copyright")
+    return texts
+
+
+def main():
+    if sys.argv[1] == "libraries":
+        libraries(pathlib.Path(sys.argv[2]))
+        return
+    program, bridge, output = map(pathlib.Path, sys.argv[1:4])
+    shutil.rmtree(output, ignore_errors=True)
+    package = output / "spindle/package"
+    player, licences = package / "player", package / "licences"
+    licences.mkdir(parents=True)
+    (output / "documents").mkdir()
+    for text in libraries(player):
+        shutil.copyfile(text.resolve(), licences / f"{text.parent.name}.txt")
+    shutil.copyfile(bridge, player / "libpulse.so.0")
+    shutil.copyfile(program, package / "spindle")
+    shutil.copyfile(HERE / "setup.txt", package / "setup.txt")
+    for font in (HERE.parent / "app/assets").glob("*.txt"):
+        shutil.copyfile(font, licences / font.name)
+    shutil.copyfile(HERE.parent / "LICENSE", licences / "Spindle.txt")
+    shutil.copyfile(HERE / "libraries.txt", licences / "Libraries.txt")
+    shutil.copyfile(HERE / "Spindle.sh", output / "documents/Spindle.sh")
+    shutil.copyfile(HERE / "Uninstall Spindle.sh", output / "spindle/Uninstall Spindle.sh")
+    files = sorted(p for p in package.rglob("*") if p.is_file())
+    sums = "".join(f"{digest(path)}  {path.relative_to(package)}\n" for path in files)
+    (package / "SHA256SUMS").write_text(sums)
+    archive = output.with_suffix(".zip")
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted(p for p in output.rglob("*") if p.is_file()):
+            # A fixed date, so the same source always gives the same file.
+            entry = zipfile.ZipInfo(str(path.relative_to(output)), (2026, 1, 1, 0, 0, 0))
+            entry.compress_type, entry.external_attr = zipfile.ZIP_DEFLATED, 0o644 << 16
+            bundle.writestr(entry, path.read_bytes())
+    print(f"{archive}: {archive.stat().st_size / 1e6:.1f} MB, sha256 {digest(archive)}")
+
+
+main()

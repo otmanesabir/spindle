@@ -1,0 +1,20 @@
+Spindle setup
+=============
+
+You need Spotify Premium and two values from Spotify. This takes about five minutes.
+
+1. Open https://developer.spotify.com/dashboard/soloist
+   Accept the terms and create a key. Copy it after "soloist_key =" below.
+
+2. Open https://developer.spotify.com/dashboard/create
+   App name:      Spindle
+   Description:   A music player for my Kindle
+   Redirect URI:  http://127.0.0.1:8898/callback   (press Add)
+   Accept the terms and save. Copy the Client ID after "client_id =" below.
+
+3. Save this file, eject your Kindle and tap Spindle in your library.
+
+Spindle moves both values to a private place and deletes this file.
+
+soloist_key =
+client_id =
