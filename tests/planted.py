@@ -93,7 +93,7 @@ BUGS = [
     ("app/src/port.rs", "        (Attached(_, early), Plug::Empty) if early + 1 < EARLY", "        (Attached(_, early), Plug::Empty) if early + 1 < 99", "usb_c_headphones_with_a_loose_plug"),
     ("app/src/port.rs", "false if acts.contains(&Act::Look) && busy()", "false if false", "a_charger_right_after_the_headphones"),
     ("app/src/port.rs", "                Ok(Ask::Check) if idle => continue,\n", "", "turned_off_the_port_is_never_touched"),
-    ("kindle/install.pl", "    same_kindle($mine);\n    put(\"$folder/setup.txt\"", "    put(\"$folder/setup.txt\"", "another_kindle_is_never_written_to"),
+    ("kindle/install.pl", "    same_kindle($mine);\n    my $client =", "    my $client =", "another_kindle_is_never_written_to"),
     ("kindle/install.pl", "    same_kindle($mine);\n    if (defined $mine->{verifier})", "    if (defined $mine->{verifier})", "another_kindle_is_never_written_to"),
     ("kindle/install.pl", "    same_kindle($mine);\n    erase(\"$drive/spindle/$_.new\")", "    erase(\"$drive/spindle/$_.new\")", "another_kindle_is_never_written_to"),
     ("kindle/install.pl", "    same_kindle($mine);\n    put(\"$drive/documents/Uninstall", "    put(\"$drive/documents/Uninstall", "another_kindle_is_never_written_to"),
