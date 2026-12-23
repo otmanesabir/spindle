@@ -24,12 +24,12 @@ Spotify's player starts on an emulated processor like that of the 10, but has no
 
 | What | How |
 | --- | --- |
-| Using it, and everything that can go wrong | 92 scenarios in `app/tests/kindle/run.py`, on three screen sizes |
+| Using it, and everything that can go wrong | 93 scenarios in `app/tests/kindle/run.py`, on three screen sizes |
 | Installing, updating and removing, with power or cable lost at every step | `kindle/test.py` and `kindle/test_install.py` |
 | Sound passes through unchanged | `bridge/tests` |
 | Every state of the parts that have one | TLA+ models in `models/`, checked with TLC |
 | An hour of constant use, and twelve minutes alone | `make soak` and `make idle`: memory stays the same |
-| The tests themselves | `make planted` plants 146 bugs, one at a time, and every bug is noticed |
+| The tests themselves | `make planted` plants 152 bugs, one at a time, and every bug is noticed |
 
 `models/check.py` also compares the `Playback`, `Setup` and `Port` models with the program step by
 step, and breaks each line of every model to see that the rules notice. Changes that make no

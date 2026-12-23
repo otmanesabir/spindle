@@ -16,6 +16,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const RELEASES: &str = "https://github.com/otmanesabir/spindle/releases";
+/// The installer puts this file on the drive if the owner wants updates over Wi-Fi.
+const SWITCH: &str = "wifi-updates.txt";
 const PACKAGE: &str = "spindle-kindle.zip";
 const MAX_NOTE: u64 = 1024;
 const MAX_PACKAGE: u64 = 32 << 20;
@@ -86,6 +88,10 @@ fn sync() {
 }
 
 impl Update {
+    pub fn allowed(&self) -> bool {
+        self.drive.join(SWITCH).exists()
+    }
+
     fn staging(&self) -> PathBuf {
         self.drive.join("update")
     }

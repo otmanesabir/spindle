@@ -447,6 +447,7 @@ def installed(kindle, playing_there=True):
     """Spindle as its installer leaves it, opened with a tap, with a newer version on GitHub."""
     us = kindle.root / "us"
     package(us, "0.0.1")
+    (us / "spindle/wifi-updates.txt").touch()
     kindle.drive, kindle.book = us / "spindle", us / "documents/Spindle.sh"
     kindle.environment |= {"SPINDLE_DRIVE": str(kindle.drive), "SPINDLE_USB": str(us)}
     with tempfile.TemporaryDirectory() as new:
@@ -485,6 +486,8 @@ def ends(kindle):
 
 def updates_over_wifi(kindle):
     installed(kindle)
+    first, kindle.tapped = kindle.tapped, tap_book(kindle)
+    time.sleep(1)
     kindle.tap(UPDATE)
     wait(lambda: any("update.txt" in r[2] for r in kindle.requests), "a look for an update")
     time.sleep(0.6)
@@ -495,6 +498,7 @@ def updates_over_wifi(kindle):
     wait(lambda: "9.0.0 open" in kindle.lines("opened"), "the new version", 40)
     wait(lambda: len(kindle.lines("starts")) == 2, "its player")
     wait(lambda: set(kindle.picture()) != {0}, "its window")
+    assert first.wait(1) == 0, "two of them installed it"
     assert kindle.tapped.poll() is None, "the Kindle would think that Spindle has ended"
     assert kindle.book.read_text().endswith("# 9.0.0\n")
     assert (kindle.home / "player/libversion.so").read_text() == "9.0.0"
@@ -525,6 +529,7 @@ def an_update_that_goes_wrong_changes_nothing(kindle):
             assert not any("zip" in r[2] for r in kindle.requests[asked:]), f"{what}: it was offered"
         assert on_the_drive(kindle) == files, f"{what}: the drive was changed"
         assert not list(kindle.home.glob("*.zip")), f"{what}: the download was left"
+        assert not (kindle.drive / "update").exists(), f"{what}: a part was left"
         before = kindle.sound()
         wait(lambda: kindle.sound() > before, f"{what}: music")
         kindle.tap((100, 84))
@@ -540,10 +545,16 @@ def an_update_that_goes_wrong_changes_nothing(kindle):
         tries("elsewhere", button=False)
         assert not any(r[1] == "evil.example" for r in kindle.requests)
     kindle.storage = good[1]
-    for name, offer in (("older", b"0.0.9 " + b"0" * 64), ("nonsense", b"<html>"), ("missing", b"")):
+    own = subprocess.run([PROGRAM, "version"], capture_output=True).stdout.strip()
+    for name, offer in (("same", own + b" " + b"0" * 64), ("older", b"0.0.9 " + b"0" * 64), ("nonsense", b"<html>"), ("missing", b"")):
         kindle.offer = offer
         tries(name, button=False)
     kindle.offer = good[0]
+    full = kindle.root / "bin/unzip"
+    full.write_text('#!/bin/sh\nmkdir -p "$4/spindle/package"\nexit 1\n')
+    full.chmod(0o755)
+    tries("full")
+    full.unlink()
     # It fits, but the new version does not start. The one that worked opens again.
     broken = kindle.root / "broken"
     package(broken, "9.0.0")
@@ -562,6 +573,36 @@ def an_update_that_goes_wrong_changes_nothing(kindle):
     kindle.press_button()
     wait(lambda: kindle.lines("opened").count("0.0.1 open") == 2, "the old version again", 40)
     wait(lambda: len(kindle.lines("starts")) == 2, "its player")
+    ends(kindle)
+
+
+def updates_are_only_offered_to_who_wants_them(kindle):
+    installed(kindle)
+    switch = kindle.drive / "wifi-updates.txt"
+
+    def asks():
+        """Whether the place of the button does anything."""
+        before, asked = kindle.picture(), len(kindle.requests)
+        kindle.tap(UPDATE)
+        time.sleep(1)
+        kindle.tap((100, 84))
+        wait(lambda: steady(kindle.picture, 0.3), "a quiet screen")
+        if kindle.picture() != before:
+            kindle.tap(LIBRARY)
+            wait(lambda: steady(kindle.picture, 0.3), "the library")
+        return any("update.txt" in r[2] for r in kindle.requests[asked:])
+
+    assert asks()
+    starts = 1
+    for wanted in (False, True):
+        kindle.connect()
+        switch.touch() if wanted else switch.unlink()
+        kindle.eject()
+        starts += 1
+        wait(lambda: len(kindle.lines("starts")) == starts, "the player again")
+        wait(lambda: steady(kindle.picture, 0.5), "a quiet screen")
+        kindle.screenshot(f"live-updates-{wanted}")
+        assert asks() == wanted
     ends(kindle)
 
 
@@ -591,6 +632,7 @@ def a_computer_comes_during_an_update(kindle):
     kindle.press_button()
     wait(lambda: any(r[1].startswith("assets") and "zip" in r[2] for r in kindle.requests), "a download")
     wait(lambda: not list(kindle.home.glob("*.zip")) and steady(kindle.picture, 1), "the end of it")
+    kindle.screenshot("live-update-computer")
     assert on_the_drive(kindle) == files, "the drive was used while a computer had it"
     assert kindle.lines("opened").count("0.0.1 open") == 1
     kindle.eject()

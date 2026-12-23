@@ -243,6 +243,7 @@ impl App {
             battery: None,
             online: true,
             signed_out: false,
+            updates: false,
             message: None,
         };
         Self {

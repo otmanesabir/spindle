@@ -82,11 +82,9 @@ fn ask(mut player: UnixStream, request: u8) -> io::Result<End> {
     }
 }
 
-/// They go on once Spindle has ended.
-pub fn tell_updated(askers: &mut [UnixStream]) {
-    for asker in askers {
-        let _ = asker.write_all(&[UPDATED]);
-    }
+/// It goes on once Spindle has ended.
+pub fn tell_updated(asker: &mut UnixStream) {
+    let _ = asker.write_all(&[UPDATED]);
 }
 
 pub fn stop(path: &Path) -> io::Result<()> {
@@ -103,16 +101,17 @@ pub fn stop(path: &Path) -> io::Result<()> {
 /// tidied up after first, which `held` shows.
 pub fn open(path: &Path, held: &Path) -> io::Result<End> {
     let tidying = || lock(held).is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse);
-    let mut started = false;
-    for _ in 0..200 {
+    let (mut started, mut patience) = (false, 100);
+    while patience > 0 {
         if let Ok(player) = UnixStream::connect(path) {
             return ask(player, SHOW);
         }
         if !started && !tidying() {
             detached("guard")?.spawn()?;
-            started = true;
+            (started, patience) = (true, 100);
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(100));
+        patience -= 1;
     }
     Err(io::Error::other("Spindle did not start"))
 }

@@ -143,7 +143,8 @@ def installs_and_removes_only_its_own_files(drive):
     (drive.usb / "documents/._Spindle.sh").write_text("x")
     (drive.usb / "documents/._Uninstall Spindle.sh").write_text("x")
     assert (drive.home / "port.ko").read_bytes() == (PACKAGE / "spindle/package/port.ko").read_bytes()
-    for name in ("setup.txt.new", "sign-in.txt.new", "sign-in-code.txt.new", "usb-c.txt", "usb-c.txt.new"):
+    for name in ("setup.txt.new", "sign-in.txt.new", "sign-in-code.txt.new", "usb-c.txt", "usb-c.txt.new",
+                 "wifi-updates.txt", "wifi-updates.txt.new"):
         (drive.folder / name).write_text("x")
     (drive.folder / "my notes.txt").write_text("mine")
     code, text = drive.uninstall()

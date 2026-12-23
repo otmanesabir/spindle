@@ -204,6 +204,8 @@ pub struct Model {
     pub online: bool,
     /// Music from a phone plays without it, but there is no library.
     pub signed_out: bool,
+    /// Whether the owner wants updates over Wi-Fi.
+    pub updates: bool,
     /// A short message shown above the controls, such as "Headphones disconnected".
     pub message: Option<String>,
 }

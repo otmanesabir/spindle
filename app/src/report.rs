@@ -72,6 +72,7 @@ pub fn save(folder: &Path, paths: &Paths) -> io::Result<()> {
     line("USB-C headphones turned on", folder.join(port::SWITCH).exists().to_string());
     line("USB-C headphones possible", port::right_kernel().to_string());
     line("USB-C headphones found", port::card().is_some().to_string());
+    line("Updates over Wi-Fi", folder.join("wifi-updates.txt").exists().to_string());
     line("Battery", describe(kindle::battery()));
     if let Some(log) = LOG.get()
         && let Ok(log) = log.lock()

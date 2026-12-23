@@ -354,8 +354,10 @@ impl Page<'_> {
         self.close_button();
         self.status(model);
         self.heading("Library");
-        self.text_right(Face::Text, 38, self.width - MARGIN, 262, GREY, "Update");
-        self.tap(rect(self.width - 260, 160, 260, 136), Action::LookForUpdate);
+        if model.updates {
+            self.text_right(Face::Text, 38, self.width - MARGIN, 262, GREY, "Update Spindle");
+            self.tap(rect(self.width - 400, 160, 400, 136), Action::LookForUpdate);
+        }
 
         let mut x = MARGIN;
         for each in Shelf::ALL {
@@ -643,6 +645,7 @@ mod tests {
             battery: Some(64),
             online: true,
             signed_out: false,
+            updates: false,
             message: None,
             places: Places::default(),
         }
@@ -707,10 +710,18 @@ mod tests {
         idle.player.track = None;
         show("idle", &idle);
 
-        let mut offline = model(library);
+        let mut offline = model(library.clone());
         offline.online = false;
         offline.shelf = Load::Failed("Spindle can’t reach Spotify.".into());
         show("offline", &offline);
+
+        let mut updates = model(library.clone());
+        let offered = |screen: Screen| {
+            screen.targets.iter().any(|target| target.action == Action::LookForUpdate)
+        };
+        assert!(!offered(show("library", &updates)), "the owner did not ask for updates");
+        updates.updates = true;
+        assert!(offered(show("library-updates", &updates)));
 
         let offer = Offer::example("0.2.0");
         for (name, update) in [

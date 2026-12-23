@@ -188,6 +188,7 @@ pub fn run(places: Places) -> io::Result<()> {
         window,
         shared: shared.clone(),
     };
+    runner.app.model.updates = shared.places.update().allowed();
     #[cfg(debug_assertions)]
     {
         let seconds = |name| std::env::var(name).ok()?.parse().ok().map(Duration::from_secs);
@@ -312,6 +313,8 @@ impl Runner {
             Message::Kindle(event) => {
                 if let kindle::Event::Computer(connected) = event {
                     self.shared.computer.store(connected, SeqCst);
+                    // The installer may have changed it.
+                    self.app.model.updates = self.shared.places.update().allowed();
                 }
                 if let Some(ask) = about_port(event) {
                     self.shared.ask_port(ask);
@@ -522,12 +525,21 @@ impl Runner {
                     thread::spawn(move || {
                         let free = || !shared.computer.load(SeqCst);
                         let done = shared.places.update().fetch(&offer, free);
-                        shared.send(Event::Updated(done.map_err(|error| no_update(&error))));
+                        shared.send(Event::Updated(done.map_err(|error| match free() {
+                            true => no_update(&error),
+                            false => {
+                                "Your Kindle is connected to a computer. Eject it first.".into()
+                            }
+                        })));
                     });
                 }
                 Effect::Reopen => {
                     note("ends for an update");
-                    control::tell_updated(&mut self.askers);
+                    // Only one of them may install it, once all of this has ended.
+                    self.askers.retain(control::waits);
+                    if let Some(asker) = self.askers.last_mut() {
+                        control::tell_updated(asker);
+                    }
                     return false;
                 }
                 Effect::SaveReport => self.device.run(move || {

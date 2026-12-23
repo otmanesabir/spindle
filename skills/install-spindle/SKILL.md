@@ -57,14 +57,16 @@ perl -e "$(curl -fsSL https://github.com/otmanesabir/spindle/releases/latest/dow
 
 For a first install, tell them what will come:
 
-1. It names the Kindle it found and may ask about USB-C headphones. Return means no.
+1. It names the Kindle it found and may ask about USB-C headphones, then about updates
+   over Wi-Fi. Return means no to both, which is what we recommend.
 2. Spotify's key page opens. They create a key and paste it into the Terminal, where it stays invisible.
 3. A page for a Spotify app opens. They fill in the values the Terminal shows, save, and paste the Client ID.
 4. They press Agree. This is for the library. With `s` and Return they can skip it.
 5. The Kindle is ejected.
 
-On a Kindle that has Spindle, it asks for a number: 1 updates or repairs, 2 signs in again, 3 turns USB-C
-headphones on or off, 4 takes a new key, 5 removes Spindle.
+On a Kindle that has Spindle, the installer asks for a number: 1 updates or repairs, 2 signs in again, 3 turns USB-C
+headphones on or off, 4 takes a new key, 5 turns updates over Wi-Fi on or off, 6 removes Spindle. With
+those updates on, they can also tap **Update Spindle** in the library.
 
 ### USB-C headphones
 
@@ -86,5 +88,5 @@ For anything else, read [troubleshooting](../../docs/troubleshooting.md). You ma
 
 ## Remove
 
-Ask first. The person runs the command from step 2, chooses 5, unplugs the Kindle and taps
+Ask first. The person runs the command from step 2, chooses 6, unplugs the Kindle and taps
 **Uninstall Spindle** in its library. Only that tap removes the program and the sign-in.

@@ -224,11 +224,13 @@ class Computer:
     def agrees(self, query, answer="code=a%2Fcode"):
         return self.visit(f"/callback?{answer}&state={query['state']}")
 
-    def to_the_key(self, usb_c="\n"):
+    def to_the_key(self, usb_c="\n", updates="\n"):
         """Answers what is asked before a first install."""
         self.sees("This copies Spindle")
         if usb_c:
             self.sees("experiment").sees("Turn on USB-C headphones?").types(usb_c)
+        if updates:
+            self.sees("recommended setup").sees("Turn on updates over Wi-Fi?").types(updates)
         self.sees("Press Return to go on").types("\n")
         return self
 
@@ -309,7 +311,8 @@ def a_check_changes_nothing(computer):
     assert found == {
         "package": "ok", "kindle": "connected", "model": "paperwhite 11", "model_tried": True, "firmware": "5.19.2",
         "firmware_tried": True, "jailbreak": "signs found", "free_mb": 390, "missing_mb": 0,
-        "spindle": "not installed", "key": "missing", "sign_in": "unknown", "usb_c": "off", "next": "install",
+        "spindle": "not installed", "key": "missing", "sign_in": "unknown", "usb_c": "off",
+        "wifi_updates": "off", "next": "install",
         "say": "Run the installer in a Terminal.",
     }, found
     assert computer.check(package=False)["package"] == "none"
@@ -387,6 +390,36 @@ def usb_c_headphones_are_a_choice(computer):
     shutil.rmtree(computer.kindle / "spindle")
     computer.start().installs(usb_c="")
     assert "USB-C" not in computer.ends()
+
+
+def updates_over_wifi_are_a_choice(computer):
+    """Off unless the owner says yes, and an update leaves the choice alone."""
+    marker = "spindle/wifi-updates.txt"
+    computer.plug().start().installs()
+    computer.ends()
+    assert marker not in computer.is_installed()
+    computer.plug_again()
+    for name in ("setup.txt", "sign-in.txt"):
+        (computer.kindle / "spindle" / name).unlink()
+    computer.start().sees("Turn on updates over Wi-Fi").sees("Return alone is 1").types("5\n").sees("Turn on updates over Wi-Fi?").types("\n")
+    computer.sees("Return alone is 1").types("5\n").sees("Turn on updates over Wi-Fi?").types("y\n")
+    computer.ends()
+    assert "delete this file" in computer.is_installed()[marker]
+    computer.plug_again()
+    assert computer.check()["wifi_updates"] == "on"
+    computer.start().chooses("1")
+    computer.ends()
+    assert marker in computer.is_installed(), "an update turned them off"
+    computer.plug_again()
+    computer.start().sees("Turn off updates over Wi-Fi").sees("Return alone is 1").types("5\n")
+    computer.ends()
+    assert marker not in computer.is_installed()
+    computer.plug_again()
+    shutil.rmtree(computer.kindle / "spindle")
+    computer.start().to_the_key(updates="y\n").pastes("Key:", KEY + "\n").pastes("Client ID:", CLIENT + "\n")
+    computer.agrees(computer.page())
+    computer.ends()
+    assert marker in computer.is_installed()
 
 
 def the_wrong_kindle_is_left_alone(computer):
@@ -885,7 +918,7 @@ def removing_is_prepared(computer):
     computer.plug_again()
     (computer.kindle / "documents/Uninstall Spindle.sh").unlink()
     (computer.root / "free").write_text("0")
-    computer.start().chooses("5").sees("Go on?").types("y\n").sees("tap Uninstall Spindle")
+    computer.start().chooses("6").sees("Go on?").types("y\n").sees("tap Uninstall Spindle")
     computer.ends()
     assert "documents/Uninstall Spindle.sh" in computer.files()
 

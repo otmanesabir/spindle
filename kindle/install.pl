@@ -1,7 +1,7 @@
 #!/usr/bin/perl
 # Installs Spindle on a Kindle that is connected with its cable. On a Kindle that has Spindle it
-# updates or repairs it, signs in again, takes a new key, turns USB-C headphones on or off, or
-# removes it.
+# updates or repairs it, signs in again, takes a new key, turns USB-C headphones or updates over Wi-Fi
+# on or off, or removes it.
 # Runs on a Mac or a Linux desktop and uses only programs they come with.
 #
 # usage: install.pl [--check | --remove] [--package FOLDER] [--kindle FOLDER]
@@ -378,6 +378,7 @@ sub look {
     $seen{untried} = $seen{model} =~ /^paperwhite 1[02]$/;
     $seen{usb_c} = $seen{untried} || $seen{model} eq 'other' || ($seen{firmware} // '') ne $tried_firmware ? 'not possible'
         : -f "$folder/usb-c.txt" ? 'on' : 'off';
+    $seen{updates} = -f "$folder/wifi-updates.txt" ? 'on' : 'off';
     $seen{signed} = -f "$folder/sign-in.txt" || -f "$folder/sign-in-code.txt";
     my $need = $seen{key} =~ /used|unclear/ ? 1000 : $music_kb + 1000;
     if (defined $package) {
@@ -437,7 +438,8 @@ sub check {
             firmware_tried => \(($seen->{firmware} // '') eq $tried_firmware ? 'true' : 'false'),
             jailbreak => $seen->{jailbreak} ? 'signs found' : 'no signs found',
             free_mb => \int($seen->{free} / 1024), missing_mb => \mb($seen->{missing}),
-            spindle => $seen->{spindle}, key => $seen->{key}, sign_in => $sign_in, usb_c => $seen->{usb_c};
+            spindle => $seen->{spindle}, key => $seen->{key}, sign_in => $sign_in, usb_c => $seen->{usb_c},
+            wifi_updates => $seen->{updates};
         @next = $seen->{model} eq 'other' ? ('stop', 'Spindle does not support this Kindle model.')
             : !$seen->{jailbreak} && $seen->{key} ne 'used' ? ('jailbreak', $jailbreak_text)
             : $seen->{missing} ? ('free space', space_text($seen))
@@ -718,7 +720,8 @@ sub choose {
         "  2  Sign in to Spotify again\n",
         "  3  $usb_c\n",
         "  4  Enter a new key for Spotify's player\n",
-        "  5  Remove Spindle\n";
+        '  5  Turn ', $seen->{updates} eq 'on' ? 'off' : 'on', " updates over Wi-Fi\n",
+        "  6  Remove Spindle\n";
     while (!defined $mine->{choice}) {
         my $typed = ask('Type a number and press Return. Return alone is 1:');
         if ($typed eq '' || $typed eq '1') {
@@ -732,6 +735,10 @@ sub choose {
         } elsif ($typed eq '4') {
             $mine->{choice} = 'new key';
         } elsif ($typed eq '5') {
+            $mine->{updates} = 'off';
+            ask_updates($mine) if $seen->{updates} eq 'off';
+            $mine->{choice} = 'update' if $mine->{updates} ne $seen->{updates};
+        } elsif ($typed eq '6') {
             $mine->{choice} = 'remove';
         }
     }
@@ -771,6 +778,7 @@ sub approve {
         print "\nThis copies Spindle to the Kindle: the folder spindle and documents/Spindle.sh. Your books are not\n",
             "touched, and this installer can remove Spindle again.\n";
         ask_usb_c($mine) if $seen->{usb_c} eq 'off';
+        ask_updates($mine) if $seen->{updates} eq 'off';
         ask('Press Return to go on, or Control-C to stop.');
     }
     $mine->{approved} = 1;
@@ -789,6 +797,20 @@ sub set_usb_c {
     my $file = "$drive/spindle/usb-c.txt";
     return erase($file) if $mine->{usb_c} ne 'on';
     put($file, "USB-C headphones are turned on. To turn them off, delete this file or run the installer again.\n");
+}
+
+sub ask_updates {
+    my ($mine) = @_;
+    print "\nSpindle can also update over Wi-Fi, when you tap Update Spindle in its library. The recommended setup\n",
+        "is without: then Spindle never replaces itself, and you update with this installer and the cable.\n";
+    $mine->{updates} = agreed('Turn on updates over Wi-Fi? Return means no.') ? 'on' : 'off';
+}
+
+sub set_updates {
+    my ($drive, $mine) = @_;
+    my $file = "$drive/spindle/wifi-updates.txt";
+    return erase($file) if $mine->{updates} ne 'on';
+    put($file, "Updates over Wi-Fi are turned on. To turn them off, delete this file or run the installer again.\n");
 }
 
 sub copy_package {
@@ -848,6 +870,7 @@ sub install_on {
     same_kindle($mine);
     copy_package($seen, $mine->{package});
     set_usb_c($drive, $mine) if defined $mine->{usb_c};
+    set_updates($drive, $mine) if defined $mine->{updates};
     sign_in($seen, $mine);
     eject($drive);
 }

@@ -11,14 +11,14 @@ Please report problems privately with GitHub's **Report a vulnerability** button
 | Player key | On the USB drive until Spotify's player accepts it, then overwritten and deleted. Traces can remain, so make a new key if you sell the Kindle. |
 | One-time sign-in code | On the USB drive from **Agree** until Spindle first starts, together with its secret. Someone who reads the drive in those minutes could use it to see your library and control playback. To avoid that, type `s` in the installer and sign in later. |
 
-Spindle has no tracking. It looks for a new version only when you tap **Update**, and installs it only
-when you tap again. Connections use HTTPS with certificate checks.
-Titles, artwork and replies are treated as untrusted.
+Spindle has no tracking. It cannot update itself unless you turn that on in the installer. Then it
+looks for a new version only when you tap **Update Spindle**, and installs it only when you tap again.
+Connections use HTTPS with certificate checks. Titles, artwork and replies are treated as untrusted.
 
 ## What to know
 
 - **Connect the Kindle only to computers you trust.** A program there can change anything on the USB
-  drive: Spindle itself, the switch for USB-C headphones, or the sign-in link.
+  drive: Spindle itself, the switches for USB-C headphones and updates, or the sign-in link.
 - **Do not open `Sign in to Spotify.command` on the drive.** Use the installer, which runs nothing
   from the drive. It shows the link's Client ID. If you are in doubt, type `c` and enter your own.
 - **Do not sign in on a computer while others are logged in to it.** They can see the link and could

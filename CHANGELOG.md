@@ -8,5 +8,5 @@ First version, for the Kindle Paperwhite 11. The installer also accepts the Pape
 - Plays Spotify through Bluetooth headphones, also while reading.
 - Shows playlists, albums and recently played music after signing in on a computer.
 - USB-C headphones and their buttons on firmware 5.19.2, as an experiment that is off by default.
-- Updates over Wi-Fi with a tap.
+- Updates over Wi-Fi with a tap, if you turn them on.
 - One command to install, update, sign in again, repair and remove.
