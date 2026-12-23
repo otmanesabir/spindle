@@ -190,6 +190,8 @@ impl Window {
     }
 
     pub fn show(&self, canvas: &Canvas, area: Rect) -> io::Result<()> {
+        // The touch areas of buttons near an edge reach past it.
+        let area = canvas.clip(area);
         let line = (area.w as usize * self.bytes).next_multiple_of(4);
         if area.w <= 0 || area.h <= 0 {
             return Ok(());

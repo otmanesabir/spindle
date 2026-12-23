@@ -211,7 +211,7 @@ impl Canvas {
         Self { width, height, pixels: vec![WHITE; (width * height) as usize] }
     }
 
-    fn clip(&self, area: Rect) -> Rect {
+    pub fn clip(&self, area: Rect) -> Rect {
         let (x, y) = (area.x.clamp(0, self.width), area.y.clamp(0, self.height));
         let (right, bottom) =
             (area.right().clamp(x, self.width), area.bottom().clamp(y, self.height));

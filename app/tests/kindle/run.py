@@ -11,6 +11,7 @@ import http.server
 import json
 import os
 import pathlib
+import random
 import shutil
 import signal
 import struct
@@ -309,6 +310,23 @@ def buttons_reach_the_player(kindle):
     wait(lambda: kindle.commands()[-1] == "pause", "pause")
     silent(kindle)
     kindle.screenshot("live-playing")
+
+
+def tapping_anywhere_is_harmless(kindle):
+    playing(kindle)
+    kindle.tap(LIBRARY)
+    time.sleep(0.4)
+    sent = len(kindle.commands())
+    kindle.tap((1128, 1575))
+    wait(lambda: len(kindle.commands()) > sent, "the bar at the bottom to answer")
+    spots, edges = random.Random(7), [(0, 0), (0, 1647), (1235, 1647), (1235, 260), (618, 1647)]
+    places = [(spots.randrange(SIZE[0]), spots.randrange(SIZE[1])) for _ in range(300)] + edges
+    taps = [["mousemove", str(x), str(y), "mousedown", "1", "mouseup", "1",
+             "sleep", "0.03"]
+            for x, y in places if x < 1000 or y > 200]
+    subprocess.run(["xdotool", *sum(taps, [])], env=kindle.environment, check=True)
+    time.sleep(0.5)
+    assert kindle.process.poll() is None, "Spindle ended"
 
 
 def a_tap_is_answered_quickly(kindle):
