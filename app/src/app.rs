@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 const LOW_BATTERY: u8 = 10;
 const EMPTY_BATTERY: u8 = 5;
 const VOLUME_STEP: u8 = 5;
+/// Spotify's player repeats each change. A late answer must not undo the taps after it.
+const VOLUME_ANSWER: Duration = Duration::from_secs(1);
 /// How long after the last sound the Kindle may fall asleep.
 const QUIET_LIMIT: Duration = Duration::from_secs(600);
 /// How often to look after the Kindle while nobody is looking at the screen.
@@ -346,6 +348,7 @@ impl App {
                     Action::Louder => (player.volume + VOLUME_STEP).min(100),
                     _ => player.volume.saturating_sub(VOLUME_STEP),
                 };
+                player.volume_set = Some(now);
                 vec![Effect::Volume(player.volume)]
             }
             Action::Shuffle => {
@@ -626,7 +629,10 @@ impl App {
             }
             engine::Event::Track(track) => self.track(track, now),
             engine::Event::Volume(volume) => {
-                self.model.player.volume = volume;
+                let player = &mut self.model.player;
+                if player.volume_set.is_none_or(|at| now.duration_since(at) >= VOLUME_ANSWER) {
+                    player.volume = volume;
+                }
                 Vec::new()
             }
             engine::Event::Shuffle(on) => {
@@ -841,6 +847,14 @@ impl App {
 
     /// When the screen or the Kindle next needs attention without anything having happened.
     pub fn next_tick(&self, now: Instant) -> Option<Duration> {
+        let volume = self.model.player.volume_shown(now).filter(|_| self.visible);
+        match (self.next_need(now), volume) {
+            (Some(need), Some(volume)) => Some(need.min(volume)),
+            (need, volume) => need.or(volume),
+        }
+    }
+
+    fn next_need(&self, now: Instant) -> Option<Duration> {
         let left = |at: Instant| self.quiet_limit.saturating_sub(now.duration_since(at));
         let pairing = self.pairing_since.map(left);
         if self.may_sleep(now) {
@@ -1260,6 +1274,25 @@ mod tests {
         app.handle(account(false), now);
         let broken = app.handle(Event::Engine(E::Broken), now);
         assert_eq!(broken, [Effect::Pairing(false)], "left open after giving up");
+    }
+
+    #[test]
+    fn a_new_volume_is_shown_for_a_moment() {
+        let now = Instant::now();
+        let mut app = playing(now);
+        app.handle(Event::Engine(E::Volume(30)), now);
+        assert_eq!(app.model.player.volume_shown(now), None, "nobody touched it");
+        assert_eq!(app.act(Action::Louder, now), [Effect::Volume(35)]);
+        assert_eq!(app.act(Action::Louder, now), [Effect::Volume(40)]);
+        app.handle(Event::Engine(E::Volume(35)), now);
+        assert_eq!(app.act(Action::Louder, now), [Effect::Volume(45)], "a late answer undid a tap");
+        app.act(Action::PlayPause, now);
+        app.handle(Event::Engine(E::Playback(Playback::Paused)), now);
+        assert!(app.next_tick(now).unwrap() <= seconds(4), "it would stay on screen");
+        assert_eq!(app.model.player.volume_shown(now + seconds(4)), None);
+        assert!(app.next_tick(now + seconds(4)).is_none_or(|wait| wait > seconds(4)));
+        app.handle(Event::Engine(E::Volume(60)), now + seconds(2));
+        assert_eq!(app.model.player.volume, 60, "changed on the phone");
     }
 
     #[test]

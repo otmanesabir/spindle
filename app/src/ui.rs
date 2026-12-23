@@ -192,7 +192,10 @@ impl Page<'_> {
         };
         let face = if model.message.is_some() { Face::Bold } else { Face::Text };
         self.text(face, 42, MARGIN, bottom + 138, width, GREY, &detail);
-        self.progress(player, track, bottom + 192, now);
+        match player.volume_shown(now) {
+            Some(_) => self.volume(player.volume, bottom + 192),
+            None => self.progress(player, track, bottom + 192, now),
+        }
         match &player.elsewhere {
             Some(_) => self.wide_button("Play here", bottom + 256, Action::PlayHere),
             None => self.controls(player, bottom + 318),
@@ -250,6 +253,29 @@ impl Page<'_> {
         }
     }
 
+    /// Takes no taps: one meant for the song would make the music suddenly loud.
+    fn volume(&mut self, percent: u8, y: i32) {
+        const BLOCKS: i32 = 20;
+        const GAP: i32 = 10;
+        let width = self.width - 2 * MARGIN + GAP;
+        for block in 0..BLOCKS {
+            let (from, to) = (width * block / BLOCKS, width * (block + 1) / BLOCKS - GAP);
+            let full = block * 100 < i32::from(percent) * BLOCKS;
+            let (height, shade) = if full { (22, BLACK) } else { (6, LIGHT) };
+            self.fill(rect(MARGIN + from, y - height / 2, to - from, height), shade);
+        }
+        self.text(Face::Bold, 32, MARGIN, y + 54, 300, BLACK, "Volume");
+        self.text_right(Face::Bold, 32, self.width - MARGIN, y + 54, BLACK, &format!("{percent}%"));
+    }
+
+    fn speaker(&mut self, x: i32, y: i32) {
+        self.fill(rect(x, y - 11, 16, 22), BLACK);
+        self.polygon(
+            &[(x + 12, y - 11), (x + 34, y - 29), (x + 34, y + 29), (x + 12, y + 11)],
+            BLACK,
+        );
+    }
+
     fn controls(&mut self, player: &Player, y: i32) {
         let centre = self.width / 2;
         let button = |x: i32, half: i32| rect(x - half, y - 74, 2 * half, 148);
@@ -280,9 +306,12 @@ impl Page<'_> {
         }
 
         let (quieter, louder) = (MARGIN + 36, self.width - MARGIN - 36);
-        self.fill(rect(quieter - 26, y - 3, 52, 6), BLACK);
-        self.fill(rect(louder - 26, y - 3, 52, 6), BLACK);
-        self.fill(rect(louder - 3, y - 26, 6, 52), BLACK);
+        self.speaker(MARGIN, y);
+        self.fill(rect(MARGIN + 48, y - 3, 32, 6), BLACK);
+        let right = self.width - MARGIN;
+        self.speaker(right - 80, y);
+        self.fill(rect(right - 32, y - 3, 32, 6), BLACK);
+        self.fill(rect(right - 19, y - 16, 6, 32), BLACK);
         self.tap(button(quieter, 90), Action::Quieter);
         self.tap(button(louder, 90), Action::Louder);
     }
@@ -570,6 +599,7 @@ mod tests {
                 track: Some(tracks[0].clone()),
                 position: Some(Position { at: Duration::from_secs(63), when: Instant::now() }),
                 volume: 30,
+                volume_set: None,
                 shuffle: false,
                 artwork: Some(Rc::new(artwork(&cover(), artwork_side(SIZE.0, SIZE.1)))),
                 elsewhere: None,
@@ -631,6 +661,12 @@ mod tests {
         let mut elsewhere = model(View::Playing);
         elsewhere.player.elsewhere = Some("Living room".into());
         show("elsewhere", &elsewhere);
+
+        let mut louder = model(View::Playing);
+        louder.player.volume = 45;
+        louder.player.volume_set = Some(Instant::now());
+        let screen = show("volume", &louder);
+        assert!(!screen.targets.iter().any(|target| matches!(target.action, Action::Seek(_))));
 
         let mut idle = model(View::Playing);
         idle.player.track = None;

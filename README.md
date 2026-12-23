@@ -5,8 +5,8 @@ plays through Bluetooth or USB-C headphones, also while you read.
 
 <img src="docs/images/playing.png" width="300" alt="Now playing: artwork, title and controls"> <img src="docs/images/library.png" width="300" alt="The library: a list of playlists">
 
-**Early version.** Spindle installs and opens on a real Paperwhite 11, but music has not been
-confirmed there yet. [What has been tested](docs/testing.md)
+**Early version.** Spindle plays music on one real Paperwhite 11. Sleep and battery life have not been
+checked there yet. [What has been tested](docs/testing.md)
 
 ## What you need
 

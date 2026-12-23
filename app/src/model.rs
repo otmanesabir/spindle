@@ -34,6 +34,8 @@ pub struct Player {
     pub track: Option<Track>,
     pub position: Option<Position>,
     pub volume: u8,
+    /// When the volume was last changed on this screen.
+    pub volume_set: Option<Instant>,
     pub shuffle: bool,
     pub artwork: Option<Rc<Image>>,
     /// Another device that has taken over playback.
@@ -42,6 +44,13 @@ pub struct Player {
 }
 
 impl Player {
+    /// How much longer the volume is on screen in place of the song's progress.
+    pub fn volume_shown(&self, now: Instant) -> Option<Duration> {
+        const SHOWN: Duration = Duration::from_secs(4);
+        let left = SHOWN.checked_sub(now.saturating_duration_since(self.volume_set?))?;
+        (!left.is_zero() && self.elsewhere.is_none()).then_some(left)
+    }
+
     pub fn elapsed(&self, now: Instant) -> Duration {
         let Some(position) = self.position else { return Duration::ZERO };
         let moved = match self.playback {

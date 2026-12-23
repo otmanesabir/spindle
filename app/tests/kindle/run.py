@@ -428,6 +428,11 @@ def buttons_reach_the_player(kindle):
     kindle.tap(LOUDER)
     wait(lambda: kindle.commands()[-2:] == ["skip_next", "set_volume"], "next and louder")
     assert json.loads(kindle.lines("commands")[-1])["volume"] == 35
+    timeline = lambda: kindle.picture(88, 1370, 1060, 90)
+    wait(lambda: steady(timeline, 0.5), "a still screen")
+    kindle.screenshot("live-volume")
+    shown = timeline()
+    wait(lambda: timeline() != shown, "the song's progress again", 6)
     kindle.tap(PLAY)
     wait(lambda: kindle.commands()[-1] == "pause", "pause")
     silent(kindle)

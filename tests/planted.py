@@ -17,6 +17,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = "bridge/src/lib.rs"
 # file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
+    ("app/src/app.rs", "now.duration_since(at) >= VOLUME_ANSWER", "true || now.duration_since(at) >= VOLUME_ANSWER", "unit"),
+    ("app/src/app.rs", "(Some(need), Some(volume)) => Some(need.min(volume)),", "(Some(need), Some(_)) => Some(need),", "buttons_reach_the_player"),
+    ("app/src/app.rs", "                player.volume_set = Some(now);\n", "", "unit"),
     ("app/src/app.rs", "if stopped || (output == Output::Nothing && self.sounding()) {", "if false && stopped {", "unit"),
     ("app/src/app.rs", "level <= EMPTY_BATTERY && self.sounding()", "false", "unit"),
     ("app/src/app.rs", "            Some(at) => now.duration_since(at) >= self.quiet_limit,", "            Some(_) => false,", "unit"),

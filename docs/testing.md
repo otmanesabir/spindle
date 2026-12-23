@@ -2,17 +2,18 @@
 
 ## On a real Kindle
 
-One Paperwhite 11 with firmware 5.19.2, and an older version of Spindle:
+One Paperwhite 11 with firmware 5.19.2. The first row is the version of 23 December 2026, the others are older:
 
 | | |
 | --- | --- |
+| Playing music | Works |
 | Installing, starting, drawing and tapping | Works |
 | Signing in on a Mac | Works |
 | USB-C, with a separate test program | Apple's EarPods played a two-second tone |
 | Left alone for ten minutes | Ran out of memory. Fixed since, and now a test |
 
-Not confirmed yet: music through any headphones, the library, reading while music plays, sleep,
-battery life, and the installer as it is now.
+Not confirmed yet: which headphones work for whole songs, the library, reading while music plays,
+sleep, and battery life.
 
 Nothing has run on a Paperwhite 10 or 12. The tests below cover their screen sizes, and that Spindle
 picks the newer sound program of the 12. Whether that program accepts Spindle's settings is not known.
@@ -29,7 +30,7 @@ Spotify's player starts on an emulated processor like that of the 10, but has no
 | Sound passes through unchanged | `bridge/tests` |
 | Every state of the parts that have one | TLA+ models in `models/`, checked with TLC |
 | An hour of constant use, and twelve minutes alone | `make soak` and `make idle`: memory stays the same |
-| The tests themselves | `make planted` plants 125 bugs, one at a time, and every bug is noticed |
+| The tests themselves | `make planted` plants 128 bugs, one at a time, and every bug is noticed |
 
 `models/check.py` also compares the `Playback`, `Setup` and `Port` models with the program step by
 step, and breaks each line of every model to see that the rules notice. Changes that make no
