@@ -563,6 +563,65 @@ def usb_c_headphones_are_pulled_out(kindle):
     assert programs(kindle, "aplay") > played and not port.wrong
 
 
+def appear(port):
+    wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
+
+
+def pulled_out(port):
+    port.plug = None
+    wait(lambda: not port.loaded(), "Spindle to notice")
+
+
+def usb_c_headphones_are_pulled_out_at_once(kindle):
+    """Nobody has to tap anything before they work again."""
+    port = with_port(kindle)
+    kindle.start()
+    looks(port)
+    loads_a_song(kindle)
+    for stays in (0, 1.5):
+        port.plug = "headphones"
+        appear(port)
+        time.sleep(stays)
+        pulled_out(port)
+        looks(port)
+    port.plug = "headphones"
+    appear(port)
+    time.sleep(1.2)
+    before = kindle.sound()
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound on the port")
+    assert "USB-C headphones:" not in (kindle.home / "log.txt").read_text() and not port.wrong
+
+
+def usb_c_headphones_with_a_loose_plug(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    for _ in range(3):
+        looks(port)
+        port.plug = "headphones"
+        appear(port)
+        time.sleep(1.5)
+        pulled_out(port)
+    wait(lambda: "USB-C headphones: Silent" in (kindle.home / "log.txt").read_text(), "an explanation")
+    rests(port)
+    assert port.loads == 3 and not port.wrong
+
+
+def a_charger_right_after_the_headphones(kindle):
+    """Once it is unplugged, headphones work again without a tap."""
+    port = on_the_port(kindle)
+    time.sleep(6)
+    port.plug = "charger"
+    wait(lambda: kindle.commands()[-1] == "pause", "pause", 3)
+    rests(port)
+    port.plug = None
+    wait(lambda: not port.online, "the end of it")
+    kindle.event("notCharging")
+    looks(port)
+    port.plug = "headphones"
+    appear(port)
+
+
 def a_computer_or_charger_gets_the_port(kindle):
     port = with_port(kindle)
     kindle.start()

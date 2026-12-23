@@ -83,11 +83,13 @@ pub enum Stage {
     /// The same, until other headphones or a charger are gone.
     Waiting,
     /// The chip looks. Counts how often it has seen something that takes no power.
-    Looking(u8),
+    ///
+    /// The second number, here and below, counts headphones that were pulled out at once.
+    Looking(u8, u8),
     /// The port is turned around and no sound device has appeared yet.
-    Joining(u8),
+    Joining(u8, u8),
     /// Counts up to `SETTLED`.
-    Attached(u8),
+    Attached(u8, u8),
     /// Everything is put back, to see whether a computer was taken for headphones.
     Checking(u8, Trouble),
 }
@@ -119,6 +121,8 @@ pub enum Act {
 const DOUBTS: u8 = 2;
 const PATIENCE: u8 = 8;
 const SETTLED: u8 = 5;
+/// Pulled out sooner than that so many times in a row, headphones or their plug do not work.
+const EARLY: u8 = 3;
 
 /// Decides what to do about what the port says. Anything doubtful ends in `Resting`, so nothing is
 /// ever tried over and over.
@@ -126,17 +130,30 @@ pub fn next(stage: Stage, plug: Plug) -> (Stage, &'static [Act]) {
     use Stage::{Attached, Checking, Joining, Looking, Resting, Waiting};
     match (stage, plug) {
         (Resting | Waiting, _) => (stage, &[]),
-        (Looking(_), Plug::Empty) => (Looking(0), &[]),
-        (Looking(_), Plug::Supply) => (Waiting, &[Act::LetGo]),
-        (Looking(doubts), Plug::Idle) if doubts + 1 < DOUBTS => (Looking(doubts + 1), &[]),
-        (Looking(_), Plug::Idle) => (Checking(0, Trouble::Unpowered), &[Act::LetGo]),
-        (Looking(_), Plug::Powered | Plug::Sound) => (Joining(0), &[Act::Join]),
-        (Joining(_), Plug::Sound) => (Attached(0), &[Act::Tell]),
-        (Joining(polls), Plug::Powered) if polls + 1 < PATIENCE => (Joining(polls + 1), &[]),
-        (Joining(_), _) => (Checking(0, Trouble::Silent), &[Act::LetGo]),
-        (Attached(polls), Plug::Sound) => (Attached((polls + 1).min(SETTLED)), &[]),
-        (Attached(SETTLED), _) => (Looking(0), &[Act::LetGo, Act::Tell, Act::Look]),
-        (Attached(_), _) => (Checking(0, Trouble::Silent), &[Act::LetGo, Act::Tell]),
+        (Looking(_, early), Plug::Empty) => (Looking(0, early), &[]),
+        (Looking(..), Plug::Supply) => (Waiting, &[Act::LetGo]),
+        (Looking(doubts, early), Plug::Idle) if doubts + 1 < DOUBTS => {
+            (Looking(doubts + 1, early), &[])
+        }
+        (Looking(..), Plug::Idle) => (Checking(0, Trouble::Unpowered), &[Act::LetGo]),
+        (Looking(_, early), Plug::Powered | Plug::Sound) => (Joining(0, early), &[Act::Join]),
+        (Joining(_, early), Plug::Sound) => (Attached(0, early), &[Act::Tell]),
+        (Joining(polls, early), Plug::Powered) if polls + 1 < PATIENCE => {
+            (Joining(polls + 1, early), &[])
+        }
+        (Joining(_, early), Plug::Empty) if early + 1 < EARLY => {
+            (Looking(0, early + 1), &[Act::LetGo, Act::Look])
+        }
+        (Joining(..), _) => (Checking(0, Trouble::Silent), &[Act::LetGo]),
+        (Attached(polls, early), Plug::Sound) if polls + 1 < SETTLED => {
+            (Attached(polls + 1, early), &[])
+        }
+        (Attached(..), Plug::Sound) => (Attached(SETTLED, 0), &[]),
+        (Attached(SETTLED, _), _) => (Looking(0, 0), &[Act::LetGo, Act::Tell, Act::Look]),
+        (Attached(_, early), Plug::Empty) if early + 1 < EARLY => {
+            (Looking(0, early + 1), &[Act::LetGo, Act::Tell, Act::Look])
+        }
+        (Attached(..), _) => (Checking(0, Trouble::Silent), &[Act::LetGo, Act::Tell]),
         (Checking(..), Plug::Supply) => (Waiting, &[]),
         (Checking(0, trouble), _) => (Checking(1, trouble), &[]),
         (Checking(_, trouble), _) => (Resting, explain(trouble)),
@@ -155,10 +172,10 @@ fn explain(trouble: Trouble) -> &'static [Act] {
 pub fn asked(stage: Stage, ask: Ask) -> (Stage, &'static [Act]) {
     use Stage::{Attached, Checking, Joining, Looking, Resting, Waiting};
     match (stage, ask) {
-        (Resting | Waiting, Ask::Look) | (Waiting, Ask::Free) => (Looking(0), &[Act::Look]),
+        (Resting | Waiting, Ask::Look) | (Waiting, Ask::Free) => (Looking(0, 0), &[Act::Look]),
         (Resting, Ask::Busy) => (Waiting, &[]),
-        (Looking(_) | Joining(_), Ask::Taken) => (Waiting, &[Act::LetGo]),
-        (Looking(_) | Joining(_) | Attached(_), Ask::Rest) => (Resting, &[Act::LetGo]),
+        (Looking(..) | Joining(..), Ask::Taken) => (Waiting, &[Act::LetGo]),
+        (Looking(..) | Joining(..) | Attached(..), Ask::Rest) => (Resting, &[Act::LetGo]),
         (Waiting, Ask::Rest) | (Checking(..), Ask::Taken | Ask::Rest) => (Resting, &[]),
         _ => (stage, &[]),
     }
@@ -211,7 +228,12 @@ impl Port<'_> {
                     done &= self.perform(act);
                 }
             }
-            stage = if done { wanted } else { Stage::Resting };
+            stage = match done {
+                true => wanted,
+                // Whatever has the port now will leave it again.
+                false if acts.contains(&Act::Look) && busy() => Stage::Waiting,
+                false => Stage::Resting,
+            };
         }
     }
 
@@ -345,7 +367,7 @@ fn plug(stage: Stage) -> Plug {
     match mode >> 4 & 7 {
         _ if supply & SUPPLIED != 0 => Plug::Supply,
         1 => Plug::Supply,
-        2 if matches!(stage, Stage::Joining(_) | Stage::Attached(_)) && card().is_some() => {
+        2 if matches!(stage, Stage::Joining(..) | Stage::Attached(..)) && card().is_some() => {
             Plug::Sound
         }
         2 if battery & ON != 0 && battery & TOO_MUCH == 0 => Plug::Powered,
@@ -615,17 +637,17 @@ mod tests {
     const PLUGS: [Plug; 5] = [Plug::Empty, Plug::Supply, Plug::Idle, Plug::Powered, Plug::Sound];
 
     fn describe(stage: Stage, port: &str) -> String {
-        let (name, count, trouble) = match stage {
-            Stage::Resting => ("resting", 0, None),
-            Stage::Waiting => ("waiting", 0, None),
-            Stage::Looking(count) => ("looking", count, None),
-            Stage::Joining(count) => ("joining", count, None),
-            Stage::Attached(count) => ("attached", count, None),
-            Stage::Checking(count, trouble) => ("checking", count, Some(trouble)),
+        let (name, count, early, trouble) = match stage {
+            Stage::Resting => ("resting", 0, 0, None),
+            Stage::Waiting => ("waiting", 0, 0, None),
+            Stage::Looking(count, early) => ("looking", count, early, None),
+            Stage::Joining(count, early) => ("joining", count, early, None),
+            Stage::Attached(count, early) => ("attached", count, early, None),
+            Stage::Checking(count, trouble) => ("checking", count, 0, Some(trouble)),
         };
         let trouble =
             trouble.map_or("none".into(), |trouble| format!("{trouble:?}").to_lowercase());
-        format!("count={count} port={port} stage={name} trouble={trouble}")
+        format!("count={count} early={early} port={port} stage={name} trouble={trouble}")
     }
 
     /// Prints every step, for `models/check.py` to compare with `models/Port.tla`.
@@ -677,7 +699,7 @@ mod tests {
 
     #[test]
     fn everything_is_put_back_before_looking_again() {
-        let (_, acts) = next(Stage::Attached(SETTLED), Plug::Empty);
+        let (_, acts) = next(Stage::Attached(SETTLED, 0), Plug::Empty);
         assert_eq!(acts, [Act::LetGo, Act::Tell, Act::Look]);
     }
 

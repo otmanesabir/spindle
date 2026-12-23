@@ -35,10 +35,11 @@ fixed checksum first. Sound then goes to `aplay`, because the Kindle's sound sys
 the headphones.
 
 Every step is written down before it is made, and undone when the headphones are unplugged, a
-charger or computer appears, Spindle ends or crashes, or the Kindle sleeps. Headphones that fail are
-not tried again until you press play or wake the Kindle. If a computer is plugged
-in within the second it takes to notice that headphones are gone, it may have to be plugged in
-again. Headphones that ask for no battery power cannot work, and Spindle says so.
+charger or computer appears, Spindle ends or crashes, or the Kindle sleeps. After headphones or a
+charger are unplugged, Spindle looks for headphones again by itself. Headphones that fail, or are
+gone within five seconds three times in a row, are not tried again until you press play or wake the
+Kindle. If a computer is plugged in within the second it takes to notice that headphones are gone,
+it may have to be plugged in again. Headphones that ask for no battery power cannot work, and Spindle says so.
 
 What a real Kindle has shown: one two-second tone on Apple's USB-C EarPods, from a separate program
 that took the same steps in another order. Spindle's own version has only run on a computer, with a
