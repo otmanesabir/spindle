@@ -11,7 +11,7 @@ Spindle has **not** run on a real Kindle yet.
 | Everything with a state or shared memory | `make models`, see below | Pass |
 | Leaks in the bridge | 400 connections in a row, and valgrind | Threads, files and memory stay the same |
 | What drains the battery | Wake-ups, processor time, writes and programs started | Paused: none. Playing: about 45 wake-ups a second, the same behind a book |
-| The tests themselves | `tests/planted.py` plants 54 bugs, one at a time | Every bug is noticed |
+| The tests themselves | `tests/planted.py` plants 55 bugs, one at a time | Every bug is noticed |
 | Install, update, uninstall, full storage, damaged copy | `kindle/test.py`, also with the Kindle's own shell | Pass |
 | The installer: a check, a first install, updates, repairs, a full or wrong Kindle, wrong keys, a refused or skipped sign-in, the cable pulled at every step, removal | `kindle/test_install.py`, in a real terminal on Linux, with stand-ins for the drive, the browser and a Mac's programs | Pass |
 | From the installer to the library | The real installer, then the real program with what it left, in `app/tests/kindle/run.py` | Pass |

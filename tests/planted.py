@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = "bridge/src/lib.rs"
-# file, original, bug, and what should notice: "unit", "installer" or the name of a scenario
+# file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
     ("app/src/app.rs", "if stopped || (output == Output::Nothing && self.sounding()) {", "if false && stopped {", "unit"),
     ("app/src/app.rs", "level <= EMPTY_BATTERY && self.sounding()", "false", "unit"),
@@ -45,14 +45,15 @@ BUGS = [
     ("app/src/oauth.rs", "let erased = settings::erase(&path);\n    remove(drive, &[PAIR_NAME]);", "let erased = Ok(());", "the_installers_sign_in_waits_for_wifi"),
     ("app/src/oauth.rs", "whole && made.client == client", "whole", "unit"),
     ("app/src/oauth.rs", " && started.code.is_none()", "", "unit"),
-    ("kindle/install.pl", "    return if ($value{state} // '') ne $state;\n", "", "installer"),
-    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "", "installer"),
-    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "    system('stty -echo < /dev/tty');\n", "installer"),
-    ("kindle/install.pl", "    show_typing();\n    system('rm'", "    system('rm'", "installer"),
-    ("kindle/install.pl", "        if ($sum // '') ne $checksum;", "        if !$sum;", "installer"),
-    ("kindle/install.pl", "    die \"The Kindle was disconnected too early.\\n\" if !present($drive);\n", "", "installer"),
-    ("kindle/install.pl", "accounts\\.spotify\\.com/authorize", "[^/]+/authorize", "installer"),
-    ("kindle/install.pl", "    while ($seen->{missing}) {", "    while (0) {", "installer"),
+    ("kindle/install.pl", "    return if ($value{state} // '') ne $state;\n", "", "only_spotifys_answer_counts"),
+    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "", "installs_in_one_go"),
+    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "    system('stty -echo < /dev/tty');\n", "a_wrong_key_is_noticed"),
+    ("kindle/install.pl", "    show_typing();\n    system('rm'", "    system('rm'", "stopping_leaves_a_usable_terminal"),
+    ("kindle/install.pl", "        if ($sum // '') ne $checksum;", "        if !$sum;", "a_download_is_checked"),
+    ("kindle/install.pl", "    die \"The Kindle was disconnected too early.\\n\" if !present($drive);\n", "", "the_cable_may_come_out_at_any_step"),
+    ("kindle/install.pl", "accounts\\.spotify\\.com/authorize", "[^/]+/authorize", "the_kindles_own_link_is_used"),
+    ("kindle/install.pl", "    while ($seen->{missing}) {", "    while (0) {", "missing_space_is_named"),
+    ("kindle/install.pl", "            last;\n        }\n        select(undef, undef, undef, 0.1);", "            last;\n        }\n        redo;", "a_browser_that_keeps_its_program_running"),
     ("app/src/run.rs", "        if !finish(&waiting) {", "        let done = finish(&waiting);\n        waiting.send(Event::Setup(Setup::Starting));\n        if !done {", "a_slow_sign_in_reaches_the_library"),
     ("app/src/run.rs", "        if !http::reachable() {\n            return Ok(Some(Setup::Unreachable));\n        }\n", "", "the_download_waits_for_wifi"),
     ("kindle/Sign in to Spotify.command", "        alarm 3;\n", "", "the_mac_explains_what_went_wrong"),
@@ -114,8 +115,8 @@ def attempt(number, bug, folder):
         if run(["cargo", "test", "-q", "-p", "spindle", "--no-run"]).returncode:
             return f"BROKEN  bug {number} does not compile"
         failed = fails(["cargo", "test", "-q", "-p", "spindle"])
-    elif test == "installer":
-        failed = fails(["python3", "kindle/test_install.py"])
+    elif file == "kindle/install.pl":
+        failed = fails(["python3", "kindle/test_install.py", test])
     elif file == BRIDGE:
         if run(["cargo", "build", "-q", "--release", "-p", "spindle-bridge"]).returncode:
             return f"BROKEN  bug {number} does not compile"

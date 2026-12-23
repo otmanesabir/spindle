@@ -23,7 +23,7 @@ can fetch a new one, and it needs a key from the owner.
 starts Soloist with it by name, so no other program on the Kindle sees it.
 
 **The Kindle's sound system.** Spindle hands sound to the `mixersink` that reads books aloud. It
-handles Bluetooth and USB-C, so Spindle needs no drivers.
+handles Bluetooth, so Spindle needs no drivers.
 
 **Two sign-ins.** Choosing Spindle in the Spotify app pairs the player. The
 library needs a second sign-in, standard OAuth with PKCE, which only allows reading the library and

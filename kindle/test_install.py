@@ -31,7 +31,7 @@ KEY, CLIENT = "k3y-" + "A9_z" * 400, "0123456789abcdef" * 2
 SERIAL = "G0021A" + "0" * 10
 SCRIPT = "Sign in to Spotify.command"
 TOOLS = {
-    "xdg-open": 'printf "%s\\n" "$1" >> "$ROOT/opened"',
+    "xdg-open": 'printf "%s\\n" "$1" >> "$ROOT/opened"; [ ! -e "$ROOT/lasting" ] || sleep 60',
     "gio": '[ -e "$ROOT/stuck" ] || mv "$3" "$ROOT/ejected"',
     "diskutil": '[ -e "$ROOT/stuck" ] || mv "$2" "$ROOT/ejected"',
     "ioreg": 'cat "$ROOT/ioreg"',
@@ -483,6 +483,37 @@ def a_second_run_updates_and_repairs(computer):
     (computer.kindle / "documents/Spindle.sh").unlink()
     assert computer.check()["next"] == "install"
     computer.start().to_the_key()
+    computer.ends()
+    computer.is_installed()
+
+
+def an_empty_setup_file_is_asked_about(computer):
+    """Copying the folders by hand brings the empty setup file back."""
+    used_by_the_kindle(computer)
+    empty = computer.kindle / "spindle/setup.txt"
+    empty.write_text((computer.package / "spindle/setup.txt").read_text())
+    (computer.root / "free").write_text("9000")
+    found = computer.check()
+    assert (found["key"], found["missing_mb"], found["next"]) == ("unclear", 0, "open"), found
+    computer.start().sees("Has it played music").types("n\n").sees("short of free space")
+    computer.types("\x03").ends(130)
+    computer.start().sees("Has it played music").types("y\n").to_the_key()
+    text = computer.ends()
+    assert "Key:" not in text and not (computer.ejected / "spindle/setup.txt").exists(), text
+    computer.plug_again()
+    empty.write_text("soloist_key =\n")
+    (computer.kindle / "spindle" / SCRIPT).write_text("my $link")
+    assert computer.check()["key"] == "used", "Spindle only asks to sign in once it has the key"
+    (computer.kindle / "spindle" / SCRIPT).unlink()
+    (computer.root / "free").write_text("400000")
+    computer.start().sees("Has it played music").types("n\n").installs()
+    computer.ends()
+    assert KEY in computer.is_installed()["spindle/setup.txt"]
+
+
+def a_browser_that_keeps_its_program_running(computer):
+    (computer.root / "lasting").touch()
+    computer.plug().start().installs()
     computer.ends()
     computer.is_installed()
 

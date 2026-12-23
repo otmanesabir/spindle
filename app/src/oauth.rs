@@ -133,6 +133,8 @@ pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
 /// drive goes in any case, so code and verifier are never together there for longer than needed.
 pub fn adopt(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
     let path = drive.join(PAIR_NAME);
+    // Left if the cable came out while the installer was writing.
+    remove(drive, &["sign-in.txt.new"]);
     let Ok(file) = File::open(&path) else { return Ok(()) };
     let mut text = String::new();
     let whole = file.take(2 * LONGEST_CODE).read_to_string(&mut text).is_ok();
@@ -291,6 +293,7 @@ mod tests {
         let adopt = |text: &str| {
             fs::write(drive.join(PAIR_NAME), text).unwrap();
             fs::write(drive.join(format!("._{PAIR_NAME}")), "x").unwrap();
+            fs::write(drive.join(format!("{PAIR_NAME}.new")), &good).unwrap();
             if text == good {
                 fs::write(drive.join(SCRIPT_NAME), "old").unwrap();
                 fs::write(drive.join(CODE_NAME), "old").unwrap();

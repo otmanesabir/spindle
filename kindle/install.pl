@@ -107,12 +107,23 @@ sub open_page {
     my ($link) = @_;
     my $child = fork;
     if (defined $child && !$child) {
+        POSIX::setsid();
+        open(STDIN, '<', '/dev/null');
         open(STDOUT, '>', '/dev/null');
         open(STDERR, '>', '/dev/null');
         exec($mac ? 'open' : 'xdg-open', $link) or POSIX::_exit(1);
     }
-    waitpid($child, 0) if defined $child;
-    print "\nOpen this address in your browser:\n\n$link\n" if !defined $child || $?;
+    # Some computers keep this program running as long as the browser is open.
+    my $failed = !defined $child;
+    for (1 .. 20) {
+        last if $failed;
+        if (waitpid($child, POSIX::WNOHANG())) {
+            $failed = $? != 0;
+            last;
+        }
+        select(undef, undef, undef, 0.1);
+    }
+    print "\nOpen this address in your browser:\n\n$link\n" if $failed;
 }
 
 # ---------------------------------------------------------------- files
@@ -302,7 +313,7 @@ sub changed_files {
 
 # Everything that can be known about the Kindle without changing it.
 sub look {
-    my ($drive, $package) = @_;
+    my ($drive, $package, $took_key) = @_;
     my $folder = "$drive/spindle";
     my %seen = (drive => $drive, model => model(), free => free_kb($drive));
     ($seen{firmware}) = (content("$drive/system/version.txt") // '') =~ /^Kindle (\d+(?:\.\d+)+)/;
@@ -310,10 +321,13 @@ sub look {
     $seen{copied} = -f "$folder/package/SHA256SUMS";
     $seen{entered} = entered($drive);
     # The key is written before the package. If only the package is left, Spindle has taken the key.
-    $seen{key} = $seen{entered}{soloist_key} ? 'waiting' : $seen{copied} && !-e "$folder/setup.txt" ? 'used' : 'missing';
+    # With an empty setup file next to it, only the owner knows: copying by hand brings one back.
     $seen{asks} = -f "$folder/Sign in to Spotify.command";
+    $seen{key} = $seen{entered}{soloist_key} ? 'waiting' : !$seen{copied} ? 'missing'
+        : $seen{asks} || !-e "$folder/setup.txt" ? 'used'
+        : defined $took_key ? ($took_key ? 'used' : 'missing') : 'unclear';
     $seen{signed} = -f "$folder/sign-in.txt" || -f "$folder/sign-in-code.txt";
-    my $need = $seen{key} eq 'used' ? 1000 : $music_kb + 1000;
+    my $need = $seen{key} =~ /used|unclear/ ? 1000 : $music_kb + 1000;
     if (defined $package) {
         $seen{changed} = [changed_files($drive, $package)];
         $need += int((-s "$package/$_") / 1024) + 32 for @{$seen{changed}};
@@ -625,7 +639,7 @@ sub approve {
         print "\n", space_text($seen), "\n";
         ask('Press Return to check again, or Control-C to stop.');
         leave('The Kindle was disconnected. Nothing was changed.', 1) if !present($seen->{drive});
-        $seen = look($seen->{drive}, $mine->{package});
+        $seen = look($seen->{drive}, $mine->{package}, $mine->{took_key});
     }
     my $what = $seen->{spindle} eq 'installed' ? 'Spindle is already on it and complete.'
         : $seen->{spindle} eq 'not installed' ? 'This copies Spindle to the Kindle: the folder spindle and documents/Spindle.sh.'
@@ -667,9 +681,14 @@ sub eject {
 
 sub install_on {
     my ($drive, $mine) = @_;
-    my $seen = look($drive, $mine->{package});
+    my $seen = look($drive, $mine->{package}, $mine->{took_key});
+    if ($seen->{key} eq 'unclear') {
+        $mine->{took_key} = agreed('Spindle is already on this Kindle. Has it played music there before?') ? 1 : 0;
+        $seen = look($drive, $mine->{package}, $mine->{took_key});
+    }
     approve($seen, $mine);
     erase("$drive/spindle/$_.new") for 'setup.txt', 'sign-in.txt';
+    erase("$drive/spindle/setup.txt") if $seen->{key} eq 'used';
     if ($seen->{key} ne 'used') {
         $mine->{first} = 1;
         ask_key($mine, $seen->{entered}{soloist_key}) if !defined $mine->{key};

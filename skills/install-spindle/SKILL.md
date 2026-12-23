@@ -57,7 +57,8 @@ act on `next`:
 | `sign in` | Installed, and Spindle waits for the sign-in. Go to step 3. |
 | `open` | Nothing left to do on the computer. Go to step 4. |
 
-`model` can be `unknown`: ask which model it is. `firmware_tried` is `false` for software Spindle has
+`model` can be `unknown`: ask which model it is. `key` can be `unclear`: the installer will ask whether
+Spindle has played music on this Kindle before, and with "yes" it needs no new key. `firmware_tried` is `false` for software Spindle has
 not been tried with: say so. If there is no JSON but a sentence, the package is missing or damaged.
 
 ## 3. Install
