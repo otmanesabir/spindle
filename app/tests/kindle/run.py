@@ -29,6 +29,8 @@ import urllib.request
 import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent.parent / "kindle"))
+import test_install  # noqa: E402
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
 SIZE = (1236, 1648)
 TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10",
@@ -36,6 +38,7 @@ TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-l
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
 SCRIPT, CODE = "Sign in to Spotify.command", "sign-in-code.txt"
+PAIR, VERIFIER = "sign-in.txt", "v" * 43
 REDIRECT = "http://127.0.0.1:8898/callback"
 
 
@@ -70,7 +73,7 @@ class Spotify(http.server.BaseHTTPRequestHandler):
                 digest = hashlib.sha256(form["code_verifier"].encode()).digest()
                 proof = base64.urlsafe_b64encode(digest).decode().rstrip("=")
                 answer = (form["code"], proof, form["redirect_uri"], form["client_id"])
-                if answer != ("good-code", kindle.challenge, REDIRECT, "client-1"):
+                if answer != (kindle.code, kindle.challenge, REDIRECT, kindle.client):
                     return self.reply(400, {"error": "invalid_grant"})
                 kindle.challenge = None
             elif form["refresh_token"] != "refresh-1":
@@ -139,6 +142,7 @@ class Kindle:
         self.requests, self.devices, self.api_status = [], [], 200
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process = b"", None, None
+        self.code, self.client = "good-code", "client-1"
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -317,6 +321,15 @@ def alive(pid):
         return pathlib.Path(f"/proc/{pid}/stat").read_text().split(")")[1].split()[0] != "Z"
     except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def offered_player(kindle):
+    """What Spotify's server hands out."""
+    folder = kindle.root / "new"
+    folder.mkdir()
+    shutil.copy(HERE / "soloist.py", folder / "soloist")
+    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
+    return (kindle.root / "new.tgz").read_bytes()
 
 
 def playing(kindle):
@@ -605,11 +618,7 @@ def expired_player_waits_for_permission(kindle):
     time.sleep(0.5)
     kindle.screenshot("live-expired")
     assert not any("soloist-builds" in r[1] for r in kindle.requests), "updated without asking"
-    folder = kindle.root / "new"
-    folder.mkdir()
-    shutil.copy(HERE / "soloist.py", folder / "soloist")
-    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
-    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    kindle.archive = offered_player(kindle)
     (kindle.state / "expired").unlink()
     kindle.press_button()
     wait(lambda: len(kindle.lines("starts")) == 2, "the new version")
@@ -731,16 +740,17 @@ def closing_puts_everything_back(kindle):
     assert left.stdout == b"", "helper programs still run"
 
 
+def without_player(kindle):
+    (kindle.player / "soloist").unlink()
+    kindle.archive = offered_player(kindle)
+
+
 def first_start(kindle):
     (kindle.player / "soloist").unlink()
     kindle.start()
     time.sleep(0.5)
     kindle.screenshot("live-keys")
-    folder = kindle.root / "new"
-    folder.mkdir()
-    shutil.copy(HERE / "soloist.py", folder / "soloist")
-    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
-    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    kindle.archive = offered_player(kindle)
     (kindle.drive / "setup.txt").write_text("client_id=client-1\r\nsoloist_key=key-1\r\n")
     kindle.press_button()
     wait(lambda: kindle.lines("starts"), "the player", 15)
@@ -848,6 +858,98 @@ def a_code_that_was_used_does_no_harm(kindle):
     assert not (kindle.drive / CODE).exists() and not (kindle.home / "sign-in.json").exists()
     time.sleep(0.5)
     assert not (kindle.drive / SCRIPT).exists(), "asked to sign in for no reason"
+
+
+def installed_with_a_sign_in(kindle, code="good-code"):
+    """What the installer leaves on the drive."""
+    digest = hashlib.sha256(VERIFIER.encode()).digest()
+    kindle.challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+    (kindle.drive / "setup.txt").write_text("client_id = client-1\nsoloist_key = key-1\n")
+    (kindle.drive / PAIR).write_text(
+        f"client_id = client-1\ncode = {code}\nverifier = {VERIFIER}\n")
+
+
+def the_installers_sign_in_is_used_first(kindle):
+    without_player(kindle)
+    installed_with_a_sign_in(kindle)
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    asked = [r[1] for r in kindle.requests]
+    assert asked.index("accounts.spotify.com") < asked.index("soloist-builds.spotifycdn.com")
+    assert json.loads((kindle.home / "account.json").read_text())["refresh"] == "refresh-1"
+    assert not (kindle.home / "sign-in.json").exists()
+    assert not {"setup.txt", PAIR, SCRIPT} & {p.name for p in kindle.drive.iterdir()}
+
+
+def the_installers_sign_in_waits_for_wifi(kindle):
+    without_player(kindle)
+    installed_with_a_sign_in(kindle)
+    kindle.set("offline")
+    kindle.start()
+    wait(lambda: not (kindle.drive / PAIR).exists(), "the pair to leave the drive")
+    kept = kindle.home / "sign-in.json"
+    assert VERIFIER in kept.read_text() and kept.stat().st_mode & 0o777 == 0o600
+    time.sleep(1)
+    assert not kindle.requests, "the code was wasted"
+    kindle.stop(signal.SIGKILL)
+    kindle.start()
+    time.sleep(1)
+    (kindle.state / "offline").unlink()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library by itself", 20)
+    assert not kept.exists() and not (kindle.drive / SCRIPT).exists()
+
+
+def a_wrong_key_keeps_the_sign_in(kindle):
+    without_player(kindle)
+    installed_with_a_sign_in(kindle)
+    kindle.set("bad-key")
+    kindle.start()
+    wait((kindle.state / "key").exists, "the key to be tried", 15)
+    wait(lambda: steady(kindle.picture, 0.5), "a still screen")
+    kindle.screenshot("live-wrong-key")
+    setup = kindle.drive / "setup.txt"
+    assert setup.exists() and not (kindle.drive / PAIR).exists()
+    (kindle.state / "bad-key").unlink()
+    kindle.press_button()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    assert not setup.exists() and not (kindle.drive / SCRIPT).exists()
+
+
+def an_installers_sign_in_that_is_refused_does_no_harm(kindle):
+    installed_with_a_sign_in(kindle, "late-code")
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    assert any("late-code" in r[3] for r in kindle.requests)
+    assert not (kindle.drive / PAIR).exists() and not (kindle.drive / SCRIPT).exists()
+    kindle.stop()
+    kindle.save_account(None)
+    installed_with_a_sign_in(kindle, "late-code")
+    kindle.start()
+    signs_in_on_a_mac(kindle)
+
+
+def installed_from_a_computer(kindle):
+    """The real installer, and then Spindle with what it left."""
+    without_player(kindle)
+    root = kindle.root / "computer"
+    root.mkdir()
+    computer = test_install.Computer(root)
+    computer.plug()
+    kindle.drive.rmdir()
+    (computer.kindle / "spindle").mkdir()
+    try:
+        query = computer.start().installs()
+        text = computer.ends()
+    finally:
+        computer.close()
+    computer.ejected.joinpath("spindle").rename(kindle.drive)
+    kindle.challenge, kindle.client, kindle.code = query["code_challenge"], test_install.CLIENT, "a/code"
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+    assert (kindle.state / "key").read_text() == test_install.KEY
+    left = {p.name for p in kindle.drive.iterdir() if p.is_file()}
+    assert left - {"in use"} == {"Uninstall Spindle.sh"}, left
+    assert "refresh-1" not in text
 
 
 def a_cancelled_sign_in_can_be_done_later(kindle):
@@ -998,17 +1100,13 @@ def waits_for_wifi_before_starting_the_player(kindle):
 def the_download_waits_for_wifi(kindle):
     """The Kindle's Wi-Fi comes back only some time after the cable has been unplugged."""
     (kindle.player / "soloist").unlink()
-    folder = kindle.root / "new"
-    folder.mkdir()
-    shutil.copy(HERE / "soloist.py", folder / "soloist")
-    subprocess.run(["tar", "-czf", kindle.root / "new.tgz", "-C", folder, "soloist"], check=True)
     kindle.set("offline")
     kindle.start()
     wait(lambda: steady(kindle.picture, 1.5) and kindle.picture(), "a message")
     kindle.screenshot("live-download-waiting")
     downloads = lambda: sum("soloist-builds" in r[1] for r in kindle.requests)
     assert downloads() == 0
-    kindle.archive = (kindle.root / "new.tgz").read_bytes()
+    kindle.archive = offered_player(kindle)
     (kindle.state / "offline").unlink()
     wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library by itself", 20)
     assert downloads() == 1
@@ -1031,12 +1129,16 @@ def report_holds_nothing_private(kindle):
     assert "Sound goes to: Bluetooth" in text and "Playing" in text, text
 
 
-FRESH = {first_start}
+FRESH = {
+    first_start, installed_from_a_computer, the_installers_sign_in_is_used_first, the_installers_sign_in_waits_for_wifi,
+    a_wrong_key_keeps_the_sign_in,
+}
 SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
     and value.__code__.co_varnames[:1] == ("kindle",) and name not in (
         "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in",
+        "offered_player", "without_player", "installed_with_a_sign_in",
     )
 ]
 ALONE = [a_tap_is_answered_quickly, reading_costs_little]

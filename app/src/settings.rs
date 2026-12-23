@@ -53,7 +53,12 @@ impl Folder {
     pub fn sign_in(&self) -> Option<SignIn> {
         let json = Json::parse(&fs::read_to_string(self.path("sign-in.json")).ok()?)?;
         let text = |name| json.at(name).text().map(str::to_owned);
-        Some(SignIn { client: text("client")?, verifier: text("verifier")?, state: text("state")? })
+        Some(SignIn {
+            client: text("client")?,
+            verifier: text("verifier")?,
+            state: text("state")?,
+            code: text("code"),
+        })
     }
 
     pub fn save_sign_in(&self, sign_in: &SignIn) -> io::Result<()> {
@@ -61,6 +66,7 @@ impl Folder {
             ("client", sign_in.client.as_str().into()),
             ("verifier", sign_in.verifier.as_str().into()),
             ("state", sign_in.state.as_str().into()),
+            ("code", sign_in.code.as_deref().map_or(Json::Null, Json::from)),
         ]);
         self.write("sign-in.json", json.to_string().as_bytes())
     }
@@ -101,8 +107,8 @@ pub fn read_setup(path: &Path) -> Setup {
     setup
 }
 
-/// Removes the keys from the USB-visible file once they are stored safely.
-pub fn clear_setup(path: &Path) -> io::Result<()> {
+/// Removes a file with something private in it from the USB-visible part of the Kindle.
+pub fn erase(path: &Path) -> io::Result<()> {
     let length = fs::metadata(path)?.len() as usize;
     let mut file = File::options().write(true).open(path)?;
     file.write_all(&vec![b' '; length])?;
@@ -142,7 +148,7 @@ mod tests {
         fs::write(&path, text).unwrap();
         let setup = read_setup(&path);
         assert_eq!(setup, Setup { client: Some("abc123".into()), key: Some("k-9".into()) });
-        clear_setup(&path).unwrap();
+        erase(&path).unwrap();
         assert_eq!(read_setup(&path), Setup::default());
         assert!(!path.exists());
     }

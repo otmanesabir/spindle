@@ -11,7 +11,7 @@ Spotify ──Wi-Fi──► Soloist ──► libpulse.so.0 ──► spindle �
 | **Soloist** | Spotify's official player without a screen. It logs in, streams and decodes. |
 | **bridge/** | Soloist looks for PulseAudio, which Kindles lack. This library takes its place and passes the sound to Spindle over a private socket. |
 | **app/** | One program: screen, touch, library, sign-in, and the rules for when to pause, warn and sleep. |
-| **kindle/** | Installs, updates and removes everything. |
+| **kindle/** | The installer for the computer, and the scripts that install, update and remove everything on the Kindle. |
 
 ## Decisions
 
@@ -30,7 +30,18 @@ library needs a second sign-in, standard OAuth with PKCE, which only allows read
 controlling playback. The Kindle's browser cannot show Spotify's page properly, so it opens on a
 Mac: Spindle keeps a secret on the Kindle and puts a small script with the link on the drive. The
 script waits for Spotify's answer on the Mac itself and saves the one-time code to the drive. After
-you eject the Kindle, Spindle trades code and secret for the sign-in and deletes both files.
+you eject the Kindle, Spindle trades code and secret for the sign-in and deletes both files. The
+installer does the same before Spindle has run, so it brings the secret along with the code
+([what that means](../SECURITY.md)).
+
+**A command instead of a file to open.** macOS [refuses to open a downloaded `.command`
+file](https://developer.apple.com/forums/thread/127403), and Apple cannot check scripts in advance. A
+command typed in the Terminal has no such hurdle. The installer is one Perl program, because Macs and Linux
+desktops come with Perl.
+
+**The installer cannot see everything.** Whether Spindle has taken the key is only stored on the
+private part of the Kindle. So the installer writes the key before the package, and Spindle
+deletes it: a package without a key means that it was taken.
 
 **Little work, seldom.** Paused, Spindle does nothing until something happens. Playing, it wakes up
 about 45 times a second, only to pass on sound, and starts no programs. Spotify's player wakes up

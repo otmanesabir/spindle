@@ -1,11 +1,12 @@
 //! Spotify sign-in: OAuth with PKCE, so there is no client secret to protect.
 //!
-//! The owner signs in on a computer, and a script on the USB drive brings back a one-time code. The
-//! verifier that belongs to the code never leaves the Kindle's private storage.
+//! The owner signs in on a computer, which brings back a one-time code. Spindle's own sign-in file
+//! keeps the verifier that belongs to the code in the Kindle's private storage. The installer signs
+//! in before Spindle has ever run, so it brings both, and they are taken off the drive first thing.
 
 use crate::http::{self, Method, Request, encode};
 use crate::json::Json;
-use crate::settings::Folder;
+use crate::settings::{self, Folder};
 use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use std::fs::{self, File};
@@ -16,6 +17,8 @@ use std::time::Duration;
 const SCRIPT: &str = include_str!("../../kindle/Sign in to Spotify.command");
 pub const SCRIPT_NAME: &str = "Sign in to Spotify.command";
 pub const CODE_NAME: &str = "sign-in-code.txt";
+/// What the installer leaves: the app it signed in to, the code and the verifier.
+pub const PAIR_NAME: &str = "sign-in.txt";
 /// Where the script on the computer waits. It is also written in the owner's Spotify app.
 const REDIRECT: &str = "http://127.0.0.1:8898/callback";
 const LONGEST_CODE: u64 = 2048;
@@ -47,6 +50,8 @@ pub struct SignIn {
     pub client: String,
     pub verifier: String,
     pub state: String,
+    /// Already there if the installer made this sign-in.
+    pub code: Option<String>,
 }
 
 fn base64url(data: &[u8]) -> String {
@@ -70,7 +75,7 @@ fn random() -> io::Result<String> {
 
 impl SignIn {
     fn new(client: &str) -> io::Result<Self> {
-        Ok(Self { client: client.to_owned(), verifier: random()?, state: random()? })
+        Ok(Self { client: client.to_owned(), verifier: random()?, state: random()?, code: None })
     }
 
     /// The page to open in the computer's browser.
@@ -105,7 +110,8 @@ impl SignIn {
 /// Puts the script on the drive. A sign-in that was started before stays the same, so a script the
 /// owner has already opened keeps working.
 pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
-    let sign_in = match folder.sign_in().filter(|started| started.client == client) {
+    let usable = |started: &SignIn| started.client == client && started.code.is_none();
+    let sign_in = match folder.sign_in().filter(usable) {
         Some(started) => started,
         None => {
             let new = SignIn::new(client)?;
@@ -123,22 +129,63 @@ pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
     file.sync_all()
 }
 
-/// The code the script has left on the drive. Anything could have written that file.
+/// Moves a sign-in the installer has made from the drive to the private folder. The file on the
+/// drive goes in any case, so code and verifier are never together there for longer than needed.
+pub fn adopt(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
+    let path = drive.join(PAIR_NAME);
+    let Ok(file) = File::open(&path) else { return Ok(()) };
+    let mut text = String::new();
+    let whole = file.take(2 * LONGEST_CODE).read_to_string(&mut text).is_ok();
+    let made = pair(&text).filter(|made| whole && made.client == client);
+    let saved = made.map_or(Ok(()), |made| {
+        folder.save_sign_in(&made)?;
+        remove(drive, &[SCRIPT_NAME, CODE_NAME]);
+        Ok(())
+    });
+    let erased = settings::erase(&path);
+    remove(drive, &[PAIR_NAME]);
+    saved.and(erased)
+}
+
+fn pair(text: &str) -> Option<SignIn> {
+    let value = |wanted| {
+        let mut lines = text.lines().filter_map(|line| line.split_once('='));
+        lines.find(|(name, _)| name.trim() == wanted).map(|(_, value)| value.trim().to_owned())
+    };
+    let verifier = value("verifier")?;
+    let fits = (43..=128).contains(&verifier.len())
+        && verifier.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b));
+    let code = value("code").filter(|code| fits && is_code(code))?;
+    Some(SignIn { client: value("client_id")?, verifier, state: String::new(), code: Some(code) })
+}
+
+fn is_code(text: &str) -> bool {
+    (1..=LONGEST_CODE).contains(&(text.len() as u64))
+        && text.bytes().all(|b| (0x21..0x7F).contains(&b))
+}
+
+/// The code that waits to be traded. Anything could have written the file on the drive.
 pub fn answer(folder: &Folder, drive: &Path, client: &str) -> Option<(SignIn, String)> {
     let sign_in = folder.sign_in().filter(|started| started.client == client)?;
+    if let Some(code) = sign_in.code.clone() {
+        return Some((sign_in, code));
+    }
     let mut code = String::new();
     let file = File::open(drive.join(CODE_NAME)).ok()?;
     file.take(LONGEST_CODE + 2).read_to_string(&mut code).ok()?;
     let code = code.trim_end();
-    let plain = code.bytes().all(|b| (0x21..0x7F).contains(&b));
-    (!code.is_empty() && code.len() as u64 <= LONGEST_CODE && plain)
-        .then(|| (sign_in, code.to_owned()))
+    is_code(code).then(|| (sign_in, code.to_owned()))
 }
 
-/// Forgets a sign-in that is finished. macOS may have left a `._` file next to each of ours.
+/// Forgets a sign-in that is finished.
 pub fn clear(folder: &Folder, drive: &Path) {
     folder.forget_sign_in();
-    for name in [SCRIPT_NAME, CODE_NAME] {
+    remove(drive, &[SCRIPT_NAME, CODE_NAME]);
+}
+
+/// macOS may have left a `._` file next to each of ours.
+fn remove(drive: &Path, names: &[&str]) {
+    for name in names {
         let _ = fs::remove_file(drive.join(name));
         let _ = fs::remove_file(drive.join(format!("._{name}")));
     }
@@ -231,6 +278,48 @@ mod tests {
         assert_eq!(read(format!("{longest}a").as_bytes()), None);
         assert_eq!(read(b"\xff\xfe"), None);
         assert!(answer(&folder, &drive, "another").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_the_installer_leaves_moves_to_the_private_folder() {
+        let root = std::env::temp_dir().join(format!("spindle-pair-{}", std::process::id()));
+        let (folder, drive) = (Folder::open(root.join("home")).unwrap(), root.join("drive"));
+        fs::create_dir(&drive).unwrap();
+        let verifier = "v".repeat(43);
+        let good = format!("client_id = client\r\ncode = AQ-b_9/x=\r\nverifier = {verifier}\r\n");
+        let adopt = |text: &str| {
+            fs::write(drive.join(PAIR_NAME), text).unwrap();
+            fs::write(drive.join(format!("._{PAIR_NAME}")), "x").unwrap();
+            if text == good {
+                fs::write(drive.join(SCRIPT_NAME), "old").unwrap();
+                fs::write(drive.join(CODE_NAME), "old").unwrap();
+            }
+            adopt(&folder, &drive, "client").unwrap();
+            assert_eq!(fs::read_dir(&drive).unwrap().count(), 0, "{text:?} is still there");
+            folder.sign_in()
+        };
+        for odd in [
+            String::new(),
+            good.replace("= client", "= another"),
+            good.replace("AQ-b_9/x=", ""),
+            good.replace("AQ-b", "AQ b"),
+            good.replace("AQ-b", &"a".repeat(LONGEST_CODE as usize)),
+            good.replace("vvv", ""),
+            good.replace("vvv", "v&v"),
+            good.replace("verifier", "other"),
+        ] {
+            assert_eq!(adopt(&odd), None, "{odd:?}");
+        }
+        let made = adopt(&good).unwrap();
+        assert_eq!((made.verifier.as_str(), made.code.as_deref()), (&*verifier, Some("AQ-b_9/x=")));
+        let (_, code) = answer(&folder, &drive, "client").unwrap();
+        assert_eq!(code, "AQ-b_9/x=");
+        assert!(answer(&folder, &drive, "another").is_none());
+
+        offer(&folder, &drive, "client").unwrap();
+        let new = folder.sign_in().unwrap();
+        assert!(new.verifier != verifier && new.code.is_none(), "an old secret was used again");
         fs::remove_dir_all(root).unwrap();
     }
 

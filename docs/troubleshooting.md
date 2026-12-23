@@ -4,16 +4,20 @@
 | --- | --- |
 | **No sound. Check that your headphones are connected.** | Connect them in the Kindle's Bluetooth settings, then press play. |
 | **Headphones disconnected** | Reconnect them and press play. Spindle never starts again by itself. |
-| USB-C headphones stay silent | Save a report. **USB-C headphones allowed: false** means this Kindle's software has them switched off. |
+| USB-C headphones stay silent | They are not supported yet: the Paperwhite's port did not react to a pair plugged in directly. Use Bluetooth. Wired headphones can be used with a small Bluetooth receiver that has a headphone jack. |
 | Music stops when you connect a computer | The Kindle gives its storage to the computer. Eject it and tap Spindle. |
 | **Choose Spindle in Spotify**, but Spindle is not listed | Put the phone on the same Wi-Fi as the Kindle. Guest networks often keep devices apart. |
 | **Spotify's player needs an update** | Press Update. Spotify stops each version after about three months. |
+| The installer stops or the cable comes out | Run the same command again. It goes on where it was. |
+| **Terminal may not look at the Kindle** | On the Mac, open System Settings, Privacy & Security, Files and Folders, and allow Removable Volumes for Terminal. |
+| The Kindle is some MB **short of free space** | Delete something you no longer need. If you filled the Kindle to block updates before the jailbreak, [its guide](https://kindlemodding.org/jailbreaking/SpiderCat/) says when those files may go. |
+| Spotify's player **didn't accept the key** | Run the installer again and paste a new key. |
 | **Setup didn't finish** | The line below it says why. Usually the Kindle is full or offline. |
 | **Waiting for Spotify** | Wi-Fi is off or still connecting. Spindle goes on by itself. |
 | The sign-in file does not open on the Mac | If macOS asks, let Terminal use the Kindle. If nothing happens, open Terminal and run `perl "/Volumes/Kindle/spindle/Sign in to Spotify.command"`. |
 | Spotify says that the redirect address is wrong | Open your app on developer.spotify.com/dashboard and add `http://127.0.0.1:8898/callback`. |
-| **Another program on this Mac uses port 8898** | Close other sign-in windows, then open the file again. |
-| **Sign-in didn't finish** | The code only works for a few minutes. Open the file again and eject the Kindle right after. |
+| **Another program on this Mac uses port 8898** | Close other sign-in windows, then try again. |
+| **Sign-in didn't finish** | The code only works for a few minutes. Sign in again, then eject the Kindle and tap Spindle right after. |
 | **The sign-in file couldn't be saved** | Free some space on the Kindle, eject it, then press Try again. |
 | **Sign in to see your library** again | Spotify ends a sign-in after some months. Music keeps playing meanwhile. |
 | **Your account needs Spotify Premium** | Spotify only plays through Spindle with a Premium subscription. |

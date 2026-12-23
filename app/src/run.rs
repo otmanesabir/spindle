@@ -7,7 +7,7 @@ use crate::engine::{self, DEVICE_NAME, Engine, Paths};
 use crate::http::{self, Method, Request};
 use crate::kindle::{self, Changes, Watcher};
 use crate::model::{Action, View};
-use crate::oauth::Failure;
+use crate::oauth::{self, Failure};
 use crate::report::note;
 use crate::settings::{self, Account, Folder};
 use crate::spotify::Spotify;
@@ -569,14 +569,20 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
         account = Account { client: client.clone(), refresh: None };
         folder.save(&account)?;
     }
+    if let Err(error) = oauth::adopt(folder, drive, &account.client) {
+        note(&format!("the installer's sign-in could not be moved: {error}"));
+    }
     let stored = folder.path("key-stored");
     if account.client.is_empty() || (setup.key.is_none() && !stored.exists()) {
         return Ok(Some(Setup::Keys));
     }
+    let mut spotify = Spotify::new(folder.clone(), drive.clone(), account);
     if update || paths.version().is_none() {
         if !http::reachable() {
             return Ok(Some(Setup::Unreachable));
         }
+        // The code may be too old by the time the player is there.
+        spotify.finish_sign_in();
         shared.send(Event::Setup(Setup::Download));
         if let Err(error) = install::fetch(paths) {
             return if http::reachable() { Err(error) } else { Ok(Some(Setup::Unreachable)) };
@@ -591,9 +597,9 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
             ));
         }
         std::fs::write(&stored, "")?;
-        settings::clear_setup(&file)?;
+        settings::erase(&file)?;
     }
-    *shared.spotify.lock().unwrap() = Some(Spotify::new(folder.clone(), drive.clone(), account));
+    *shared.spotify.lock().unwrap() = Some(spotify);
     Ok(None)
 }
 

@@ -287,12 +287,19 @@ TakeKey ==
     /\ setup' = "stored"
     /\ UNCHANGED <<package, space, book, script, step, left>>
 
-CopyFolders ==
+\* The computer copies the checksums after the files they list, and what is tapped comes last. A
+\* cable that comes out earlier leaves a package that ChangeDrive calls bad.
+CopyPackage ==
     /\ step = "off"
     /\ package' = "v2"
     /\ setup' = IF setup = "stored" THEN "stored" ELSE "there"
+    /\ UNCHANGED <<space, book, script, step, left>>
+
+CopyBook ==
+    /\ step = "off"
+    /\ package = "v2"
     /\ book' = TRUE
-    /\ UNCHANGED <<space, script, step, left>>
+    /\ UNCHANGED <<package, space, setup, script, step, left>>
 
 \* Everything else that happens to the drive over USB.
 ChangeDrive ==
@@ -309,8 +316,8 @@ Script ==
     \/ \E p \in Places: Choose(p)
 
 Next ==
-    \/ Script \/ PowerLoss \/ Damage \/ Tap \/ TapUninstall \/ Close \/ TakeKey \/ CopyFolders
-    \/ ChangeDrive \/ \E item \in {"drive", "home"}: Stuck(item)
+    \/ Script \/ PowerLoss \/ Damage \/ Tap \/ TapUninstall \/ Close \/ TakeKey \/ CopyPackage
+    \/ CopyBook \/ ChangeDrive \/ \E item \in {"drive", "home"}: Stuck(item)
 
 Spec ==
     /\ Init /\ [][Next]_vars

@@ -15,7 +15,7 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = "bridge/src/lib.rs"
-# file, original, bug, and what should notice: "unit" or the name of a scenario
+# file, original, bug, and what should notice: "unit", "installer" or the name of a scenario
 BUGS = [
     ("app/src/app.rs", "if stopped || (output == Output::Nothing && self.sounding()) {", "if false && stopped {", "unit"),
     ("app/src/app.rs", "level <= EMPTY_BATTERY && self.sounding()", "false", "unit"),
@@ -30,7 +30,7 @@ BUGS = [
     ("app/src/engine.rs", "end_with_us(&mut command);", "", "killed_spindle_leaves_nothing_behind"),
     ("app/src/audio.rs", "Some(sink) if sink.since.elapsed() >= LASTING => failures = 0,", "Some(_) => failures = 0,", "sound_system_fails"),
     ("app/src/kindle.rs", "is_some_and(|rules| {\n        !rules", "is_none_or(|rules| {\n        !rules", "killed_spindle_leaves_nothing_behind"),
-    ("app/src/run.rs", "settings::clear_setup(&file)?;", "", "first_start"),
+    ("app/src/run.rs", "settings::erase(&file)?;", "", "first_start"),
     ("app/src/control.rs", "            setsid();\n", "", "music_goes_on_while_reading"),
     ("app/src/main.rs", "    restore(folder)\n}\n\nfn main", "    Ok(())\n}\n\nfn main", "music_goes_on_while_reading"),
     # The same mistakes as in the models, made in the program.
@@ -41,6 +41,18 @@ BUGS = [
     ("app/src/app.rs", "self.setup == Setup::SignIn && !before && self.sounding()", "false && !before", "unit"),
     ("app/src/spotify.rs", "        if !http::reachable() {\n            return;\n        }\n", "", "a_code_waits_for_the_connection"),
     ("app/src/spotify.rs", "            Err(Failure::Expired) => return Err(self.ask_again()),\n            result => result?,", "            _ if self.refused => return Err(self.ask_again()),\n            result => result?,", "a_code_that_was_used_does_no_harm"),
+    ("app/src/run.rs", "        spotify.finish_sign_in();\n", "", "the_installers_sign_in_is_used_first"),
+    ("app/src/oauth.rs", "let erased = settings::erase(&path);\n    remove(drive, &[PAIR_NAME]);", "let erased = Ok(());", "the_installers_sign_in_waits_for_wifi"),
+    ("app/src/oauth.rs", "whole && made.client == client", "whole", "unit"),
+    ("app/src/oauth.rs", " && started.code.is_none()", "", "unit"),
+    ("kindle/install.pl", "    return if ($value{state} // '') ne $state;\n", "", "installer"),
+    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "", "installer"),
+    ("kindle/install.pl", "    system('stty -icanon -echo < /dev/tty');\n", "    system('stty -echo < /dev/tty');\n", "installer"),
+    ("kindle/install.pl", "    show_typing();\n    system('rm'", "    system('rm'", "installer"),
+    ("kindle/install.pl", "        if ($sum // '') ne $checksum;", "        if !$sum;", "installer"),
+    ("kindle/install.pl", "    die \"The Kindle was disconnected too early.\\n\" if !present($drive);\n", "", "installer"),
+    ("kindle/install.pl", "accounts\\.spotify\\.com/authorize", "[^/]+/authorize", "installer"),
+    ("kindle/install.pl", "    while ($seen->{missing}) {", "    while (0) {", "installer"),
     ("app/src/run.rs", "        if !finish(&waiting) {", "        let done = finish(&waiting);\n        waiting.send(Event::Setup(Setup::Starting));\n        if !done {", "a_slow_sign_in_reaches_the_library"),
     ("app/src/run.rs", "        if !http::reachable() {\n            return Ok(Some(Setup::Unreachable));\n        }\n", "", "the_download_waits_for_wifi"),
     ("kindle/Sign in to Spotify.command", "        alarm 3;\n", "", "the_mac_explains_what_went_wrong"),
@@ -102,6 +114,8 @@ def attempt(number, bug, folder):
         if run(["cargo", "test", "-q", "-p", "spindle", "--no-run"]).returncode:
             return f"BROKEN  bug {number} does not compile"
         failed = fails(["cargo", "test", "-q", "-p", "spindle"])
+    elif test == "installer":
+        failed = fails(["python3", "kindle/test_install.py"])
     elif file == BRIDGE:
         if run(["cargo", "build", "-q", "--release", "-p", "spindle-bridge"]).returncode:
             return f"BROKEN  bug {number} does not compile"

@@ -14,6 +14,7 @@ lint:
 	cargo clippy -q --all-targets -- -D warnings
 	shellcheck -s sh kindle/*.sh tests/*.sh
 	perl -wc "kindle/Sign in to Spotify.command"
+	perl -wc kindle/install.pl
 
 unit:
 	cargo test -q
@@ -65,6 +66,7 @@ package:
 installer: package
 	cargo build -q -p spindle
 	python3 kindle/test.py target/spindle-kindle target/debug/spindle
+	python3 kindle/test_install.py
 ifdef KINDLE_ROOT
 	@mkdir -p target/check/kindle
 	@ln -sfn $(KINDLE_ROOT)/lib target/check/kindle/lib
