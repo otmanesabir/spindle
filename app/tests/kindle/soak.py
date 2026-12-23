@@ -26,8 +26,14 @@ def headphones(kindle, _):
     kindle.tap(run.PLAY)
 
 
-def restart_player(kindle, number):
-    if number % 40 == 0:
+killed = 0
+
+
+def restart_player(kindle, _):
+    """Spindle gives up after more than three restarts in five minutes, so this stays below that."""
+    global killed
+    if time.time() - killed > 110:
+        killed = time.time()
         run.os.kill(int(kindle.lines("starts")[-1]), signal.SIGKILL)
 
 
@@ -48,6 +54,7 @@ def main():
         random.choice(STEPS)(kindle, number)
         time.sleep(0.2)
         assert kindle.process.poll() is None, "Spindle ended"
+        assert "Broken" not in (kindle.home / "log.txt").read_text(), "Spindle gave up on the player"
         if time.time() > next_look:
             next_look += 20
             sizes.append(size(kindle.process.pid))
