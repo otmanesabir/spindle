@@ -1,0 +1,153 @@
+//! What Spindle knows right now. The screen is always drawn from this alone.
+
+use crate::jpeg::Image;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Track {
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+    pub length: Duration,
+    pub artwork: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Playback {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+    Loading,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Position {
+    pub at: Duration,
+    pub when: Instant,
+}
+
+#[derive(Clone, Default)]
+pub struct Player {
+    pub playback: Playback,
+    pub track: Option<Track>,
+    pub position: Option<Position>,
+    pub volume: u8,
+    pub shuffle: bool,
+    pub artwork: Option<Rc<Image>>,
+    /// Another device that has taken over playback.
+    pub elsewhere: Option<String>,
+}
+
+impl Player {
+    pub fn elapsed(&self, now: Instant) -> Duration {
+        let Some(position) = self.position else { return Duration::ZERO };
+        let moved = match self.playback {
+            Playback::Playing => now.saturating_duration_since(position.when),
+            _ => Duration::ZERO,
+        };
+        let length = self.track.as_ref().map_or(Duration::ZERO, |track| track.length);
+        (position.at + moved).min(length)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Shelf {
+    #[default]
+    Playlists,
+    Albums,
+    Recent,
+}
+
+impl Shelf {
+    pub const ALL: [Shelf; 3] = [Shelf::Playlists, Shelf::Albums, Shelf::Recent];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Shelf::Playlists => "Playlists",
+            Shelf::Albums => "Albums",
+            Shelf::Recent => "Recent",
+        }
+    }
+}
+
+/// A playlist or album.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Collection {
+    pub uri: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Load<T> {
+    #[default]
+    Waiting,
+    Ready(T),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub button: Option<(String, Box<Action>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Playing,
+    Library { shelf: Shelf, page: usize },
+    Tracks { collection: Collection, page: usize },
+    Notice(Notice),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    PlayPause,
+    Next,
+    Previous,
+    Louder,
+    Quieter,
+    Shuffle,
+    PlayHere,
+    Seek(u16),
+    Show(View),
+    Play { collection: Collection, track: Option<String> },
+    Retry,
+    Quit,
+}
+
+#[derive(Clone)]
+pub struct Model {
+    pub view: View,
+    pub player: Player,
+    pub shelf: Load<Vec<Collection>>,
+    pub tracks: Load<Vec<Track>>,
+    pub battery: Option<u8>,
+    pub online: bool,
+    /// A short message shown above the controls, such as "Headphones disconnected".
+    pub message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn time_moves_only_while_playing_and_stops_at_the_end() {
+        let start = Instant::now();
+        let later = start + Duration::from_secs(5);
+        let mut player = Player {
+            playback: Playback::Playing,
+            track: Some(Track { length: Duration::from_secs(12), ..Track::default() }),
+            position: Some(Position { at: Duration::from_secs(3), when: start }),
+            ..Player::default()
+        };
+        assert_eq!(player.elapsed(later), Duration::from_secs(8));
+        assert_eq!(player.elapsed(start + Duration::from_secs(60)), Duration::from_secs(12));
+        player.playback = Playback::Paused;
+        assert_eq!(player.elapsed(later), Duration::from_secs(3));
+    }
+}
