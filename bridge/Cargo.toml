@@ -1,0 +1,10 @@
+[package]
+name = "spindle-bridge"
+description = "The part of the PulseAudio client interface that Soloist uses, forwarding sound to Spindle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "pulse"
+crate-type = ["cdylib"]
