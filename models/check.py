@@ -8,8 +8,8 @@ which hold what Spindle does. What happens to it, such as being killed, belongs 
 It has to violate a property or leave the state graph exactly as it was. Any other survivor must be
 listed in NAME.survivors with the reason it is harmless.
 
-Models of app/src/app.rs are also compared with the program itself, step by step: explore.rs walks
-through everything the real code can do.
+Models of app/src/app.rs and app/src/port.rs are also compared with the program itself, step by step:
+a test called explore_NAME walks through everything the real code can do.
 """
 
 import concurrent.futures
@@ -26,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 JAR_SHA256 = "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
 LIMIT = 120
 LABEL = r'^(-?\d+) \[label="((?:[^"\\]|\\.)*)"'
-EXPLORED = HERE.parent / "app/src/explore.rs"
+EXPLORED = [HERE.parent / "app/src" / name for name in ("explore.rs", "port.rs")]
 
 
 def tlc(jar, folder, name, *options, workers="1"):
@@ -222,7 +222,7 @@ def main():
             for problem in problems:
                 failed = True
                 print("  " + problem.replace("\n", "\n  "))
-            if not problems and f"explore_{name.lower()}" in EXPLORED.read_text():
+            if not problems and any(f"fn explore_{name.lower()}()" in path.read_text() for path in EXPLORED):
                 count, problems = compare(jar, name, root / name)
                 print(f"  the program takes the same {count} steps" if not problems else
                       "  the program differs:\n    " + "\n    ".join(problems), flush=True)

@@ -3,6 +3,7 @@
 //! The Kindle's sink process runs only while there is sound, so the device can sleep when paused.
 
 use crate::kindle::end_with_us;
+use crate::port;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -45,7 +46,17 @@ pub enum Output {
     File(PathBuf),
 }
 
+/// Which program takes the sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    /// The Kindle's own, for Bluetooth.
+    Mixer,
+    /// The one for sound cards. The mixer does not notice a card on the USB-C port.
+    Card(u32),
+}
+
 struct Sink {
+    way: Way,
     since: Instant,
     child: Option<Child>,
     pipe: Box<dyn Write + Send>,
@@ -79,29 +90,47 @@ impl Write for Pipe {
     }
 }
 
+fn way() -> Way {
+    port::card().map_or(Way::Mixer, Way::Card)
+}
+
+fn mixer(rate: u32, channels: u32) -> Command {
+    let program = std::env::var_os("SPINDLE_GST").unwrap_or("gst-launch-0.10".into());
+    let form = format!(
+        "audio/x-raw-int,endianness=1234,signed=true,width=16,depth=16,\
+         rate={rate},channels={channels}"
+    );
+    let buffer = format!("buffer-time={}", SINK_BUFFER.as_micros());
+    let mut command = Command::new(program);
+    command.args(["-q", "fdsrc", "fd=0", "blocksize=16384", "!"]);
+    command.args([&form, "!", "mixersink", &buffer]);
+    command
+}
+
+fn card(number: u32, rate: u32, channels: u32) -> Command {
+    let mut command = Command::new("aplay");
+    command.args(["-q", "-t", "raw", "-f", "S16_LE"]);
+    command.args(["-D", &format!("plughw:{number},0"), "-r", &rate.to_string()]);
+    command.args(["-c", &channels.to_string()]);
+    command.args(["-B", &SINK_BUFFER.as_micros().to_string()]);
+    command
+}
+
 impl Output {
-    fn open(&self, rate: u32, channels: u32) -> io::Result<Sink> {
+    fn open(&self, way: Way, rate: u32, channels: u32) -> io::Result<Sink> {
         if let Output::File(path) = self {
             let file = std::fs::File::options().create(true).append(true).open(path)?;
-            return Ok(Sink { since: Instant::now(), child: None, pipe: Box::new(file) });
+            return Ok(Sink { way, since: Instant::now(), child: None, pipe: Box::new(file) });
         }
-        let program = std::env::var_os("SPINDLE_GST").unwrap_or("gst-launch-0.10".into());
-        let form = format!(
-            "audio/x-raw-int,endianness=1234,signed=true,width=16,depth=16,\
-             rate={rate},channels={channels}"
-        );
-        let buffer = format!("buffer-time={}", SINK_BUFFER.as_micros());
-        let mut command = Command::new(program);
-        command
-            .args(["-q", "fdsrc", "fd=0", "blocksize=16384", "!"])
-            .args([&form, "!", "mixersink", &buffer])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let mut command = match way {
+            Way::Mixer => mixer(rate, channels),
+            Way::Card(number) => card(number, rate, channels),
+        };
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
         let mut child = end_with_us(&mut command).spawn()?;
         let pipe = child.stdin.take().ok_or(io::ErrorKind::BrokenPipe)?;
         prepare(&pipe);
-        Ok(Sink { since: Instant::now(), child: Some(child), pipe: Box::new(Pipe(pipe)) })
+        Ok(Sink { way, since: Instant::now(), child: Some(child), pipe: Box::new(Pipe(pipe)) })
     }
 }
 
@@ -160,6 +189,8 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
     let mut form = (44_100, 2);
     let mut failures = 0;
     let mut quiet_since: Option<Instant> = None;
+    // Where the sound goes until the next pause, so that it never moves by itself.
+    let mut bound: Option<Way> = None;
     let mut body = Vec::new();
     loop {
         // While paused with the sink open, wake up in time to close it.
@@ -197,7 +228,11 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
             }
             PCM => {
                 quiet_since = None;
-                while let Err(_error) = play(&mut sink, output, form, &body) {
+                let bound = *bound.get_or_insert_with(way);
+                if sink.as_ref().is_some_and(|sink| sink.way != bound) {
+                    sink = None;
+                }
+                while let Err(_error) = play(&mut sink, output, bound, form, &body) {
                     sink = None;
                     failures += 1;
                     if failures >= MAX_FAILURES {
@@ -215,7 +250,10 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
                 }
                 reply(link, PLAYED, size as u32)?;
             }
-            CORK => quiet_since = Some(Instant::now()),
+            CORK => {
+                quiet_since = Some(Instant::now());
+                bound = None;
+            }
             FLUSH => {}
             _ => {}
         }
@@ -232,7 +270,7 @@ pub fn tone(output: &Output) -> io::Result<()> {
         sound.extend([sample, sample].concat());
     }
     let mut sink = None;
-    play(&mut sink, output, form, &sound)?;
+    play(&mut sink, output, way(), form, &sound)?;
     thread::sleep(length(sound.len(), form) + SINK_BUFFER);
     if let Some(Sink { child: Some(child), .. }) = &mut sink
         && child.try_wait()?.is_some()
@@ -255,11 +293,15 @@ fn timed_out(error: &io::Error) -> bool {
 fn play(
     sink: &mut Option<Sink>,
     output: &Output,
+    bound: Way,
     form: (u32, u32),
     sound: &[u8],
 ) -> io::Result<()> {
     if sink.is_none() {
-        *sink = Some(output.open(form.0, form.1)?);
+        if way() != bound {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        *sink = Some(output.open(bound, form.0, form.1)?);
     }
     let open = sink.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
     if let Some(child) = &mut open.child

@@ -33,7 +33,8 @@ set -- "$drive/documents/Spindle.sh" "$folder/package" "$folder/player" "$folder
     "$folder/test" "$folder/setup.txt" "$folder/setup.txt.new" "$folder/report.txt" "$folder/install.txt" \
     "$folder/Sign in to Spotify.command" "$folder/._Sign in to Spotify.command" \
     "$folder/sign-in-code.txt" "$folder/._sign-in-code.txt" "$folder/sign-in.txt" "$folder/sign-in.txt.new" \
-    "$folder/._sign-in.txt" "$folder/Uninstall Spindle.sh" "$home"
+    "$folder/._sign-in.txt" "$folder/usb-c.txt" "$folder/usb-c.txt.new" "$folder/._usb-c.txt" \
+    "$folder/Uninstall Spindle.sh" "$home"
 for item in "$@"; do
     run rm -rf "$item"
 done

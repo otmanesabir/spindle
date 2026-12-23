@@ -66,6 +66,23 @@ def libraries(player):
     return texts
 
 
+def add_on(package, licences):
+    """The add-on for USB-C headphones, with its source, which its licence asks for."""
+    folder = HERE / "usb-c"
+    if digest(folder / "port.ko") not in (HERE.parent / "app/src/port.rs").read_text():
+        sys.exit("port.ko is not the add-on that Spindle accepts")
+    version = subprocess.run(["arm-linux-gnueabihf-gcc", "-dumpfullversion"], capture_output=True, text=True).stdout
+    if version.strip() == "15.2.0":
+        subprocess.run(["sh", folder / "build.sh", CACHE / "port.ko"], check=True, stdout=subprocess.DEVNULL)
+    else:
+        print("port.ko was not rebuilt, because that takes gcc 15.2.0")
+    shutil.copyfile(folder / "port.ko", package / "port.ko")
+    (licences / "usb-c").mkdir()
+    for path in folder.iterdir():
+        if path.name != "port.ko":
+            shutil.copyfile(path, licences / "usb-c" / path.name)
+
+
 def main():
     if sys.argv[1] == "libraries":
         libraries(pathlib.Path(sys.argv[2]))
@@ -84,6 +101,7 @@ def main():
         shutil.copyfile(font, licences / font.name)
     shutil.copyfile(HERE.parent / "LICENSE", licences / "Spindle.txt")
     shutil.copyfile(HERE / "libraries.txt", licences / "Libraries.txt")
+    add_on(package, licences)
     # The library shows this picture as the cover.
     icon = base64.b64encode((HERE.parent / "assets/icon-kindle.png").read_bytes()).decode()
     script = (HERE / "Spindle.sh").read_text()

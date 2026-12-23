@@ -13,6 +13,7 @@ fn name(effect: &Effect) -> &'static str {
         Effect::Play { .. } => "play",
         Effect::FindActiveDevice => "find active device",
         Effect::StayAwake => "stay awake",
+        Effect::Rest => "rest",
         Effect::Listen => "listen",
         Effect::ComeForward => "come forward",
         Effect::Hide => "hide",

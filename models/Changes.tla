@@ -3,7 +3,7 @@
 (* Changes). Each step below is one that power loss or a kill can follow.     *)
 EXTENDS FiniteSets
 
-Things == {"udp door", "tcp door", "bluetooth"}
+Things == {"door", "bluetooth", "looking", "host"}
 
 VARIABLES
     made,    \* what is really changed on the Kindle
@@ -94,10 +94,10 @@ Killed ==
     /\ step' = "off"
     /\ UNCHANGED <<made, disk, known, thing>>
 
-\* Firewall rules never outlive a restart of the Kindle. Bluetooth may.
+\* Firewall rules and the add-on never outlive a restart of the Kindle. The other changes may.
 Restarted ==
     /\ step' = "off"
-    /\ made' \in {made \cap {"bluetooth"}, {}}
+    /\ made' \in {made \cap {"bluetooth", "looking"}, {}}
     /\ UNCHANGED <<disk, known, thing>>
 
 

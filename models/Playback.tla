@@ -171,8 +171,9 @@ BatteryEmpty ==
 
 ReadyToSleep ==
     /\ event' = "ready to sleep"
-    /\ effects' = IF MaySleep THEN {} ELSE {"stay awake"}
-    /\ UNCHANGED <<output, active, asked, playback, elsewhere, there, quiet, hidden, seen>>
+    /\ effects' = IF MaySleep THEN {"rest"} ELSE {"stay awake"}
+    /\ output' = IF MaySleep /\ output = "usb" THEN "unknown" ELSE output
+    /\ UNCHANGED <<active, asked, playback, elsewhere, there, quiet, hidden, seen>>
 
 \* Five minutes in which nothing else happens, and then a tick.
 Older(age) == IF age = "0" THEN "1" ELSE IF age = "1" THEN "2" ELSE age
@@ -214,6 +215,11 @@ Same(value) == value' = value
 NoSurprise == [][
     (Sounding /\ event' \in Outputs /\ output' # output /\ (output # "unknown" \/ output' = "nothing"))
         => Did("pause") /\ ~Sounding']_vars
+
+\* Before the Kindle sleeps, headphones on the USB-C port are let go. Others stay.
+Rests == [][
+    event' = "ready to sleep" =>
+        output' = IF Did("rest") /\ output = "usb" THEN "unknown" ELSE output]_vars
 
 \* Music never goes on into nothing, not even when it is started from a phone.
 NeverIntoNothing == output = "nothing" => ~Sounding

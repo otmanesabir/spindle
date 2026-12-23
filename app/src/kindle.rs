@@ -1,5 +1,6 @@
 //! Talks to the Kindle through the command-line tools it ships with.
 
+use crate::port;
 use std::io::{self, BufRead, BufReader};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::unix::process::CommandExt;
@@ -23,6 +24,8 @@ pub enum Event {
     Computer(bool),
     /// The Kindle is about to sleep and is asking whether it may.
     Sleeping,
+    /// The screen is on again, or a charger has been unplugged.
+    Awake,
 }
 
 /// Where the Kindle sends sound.
@@ -74,17 +77,16 @@ pub fn battery() -> Option<(u8, bool)> {
     Some((level, get(POWER, "isCharging") == Some(1)))
 }
 
+/// The Kindle's sound service does not notice headphones that Spindle has connected itself.
 pub fn output() -> Option<Output> {
+    if port::card().is_some() {
+        return Some(Output::Usb);
+    }
     Some(match get(AUDIO, "audioOutputConnected")? {
         1 => Output::Bluetooth,
         2 => Output::Usb,
         _ => Output::Nothing,
     })
-}
-
-/// Whether this Kindle says it can use USB-C headphones.
-pub fn usb_sound() -> Option<bool> {
-    run("devcap-get-feature", &["-a", "usbaudio"]).map(|answer| answer != "0")
 }
 
 pub fn stay_awake() {
@@ -98,6 +100,10 @@ pub enum Change {
     Door(Protocol, u16),
     /// Bluetooth was off and has been switched on.
     Bluetooth,
+    /// The USB-C port's chip looks for headphones.
+    Looking,
+    /// The USB-C port is turned around, for headphones.
+    Host,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,17 +153,25 @@ impl Change {
                 set(BLUETOOTH, "ensureBTconnection", "-i", "1");
                 set(BLUETOOTH, "BTenable", "-s", "1:1");
             }
+            // `port` makes these itself, because it has to look at the result.
+            Change::Looking | Change::Host => {}
         }
     }
 
+    pub fn is_port(self) -> bool {
+        matches!(self, Change::Looking | Change::Host)
+    }
+
     /// Returns whether the change is gone.
-    fn undo(self) -> bool {
+    pub fn undo(self) -> bool {
         match self {
             Change::Door(protocol, port) => rule("-D", protocol, port) || closed(protocol, port),
             Change::Bluetooth => {
                 set(BLUETOOTH, "ensureBTconnection", "-i", "0");
                 set(BLUETOOTH, "BTenable", "-s", "0:1")
             }
+            Change::Looking => port::stop_looking(),
+            Change::Host => port::leave(),
         }
     }
 
@@ -166,6 +180,8 @@ impl Change {
             Change::Door(Protocol::Tcp, port) => format!("tcp {port}\n"),
             Change::Door(Protocol::Udp, port) => format!("udp {port}\n"),
             Change::Bluetooth => "bluetooth\n".into(),
+            Change::Looking => "looking\n".into(),
+            Change::Host => "host\n".into(),
         }
     }
 
@@ -174,6 +190,8 @@ impl Change {
             Some(("tcp", port)) => Some(Change::Door(Protocol::Tcp, port.parse().ok()?)),
             Some(("udp", port)) => Some(Change::Door(Protocol::Udp, port.parse().ok()?)),
             None if line == "bluetooth" => Some(Change::Bluetooth),
+            None if line == "looking" => Some(Change::Looking),
+            None if line == "host" => Some(Change::Host),
             _ => None,
         }
     }
@@ -202,16 +220,31 @@ impl Changes {
 
     /// Nothing is changed unless it could be written down first.
     pub fn make(&mut self, change: Change) -> io::Result<()> {
+        if !self.made.contains(&change) {
+            self.write_down(change)?;
+            change.make();
+        }
+        Ok(())
+    }
+
+    /// What there is to put back, in that order. For the port it is the order tried on a Kindle.
+    pub fn left(&self, which: impl Fn(Change) -> bool) -> Vec<Change> {
+        self.made.iter().copied().filter(|&change| which(change)).collect()
+    }
+
+    pub fn forget(&mut self, gone: &[Change]) {
+        self.made.retain(|change| !gone.contains(change));
+        let _ = self.save();
+    }
+
+    pub fn write_down(&mut self, change: Change) -> io::Result<()> {
         if self.made.contains(&change) {
             return Ok(());
         }
         self.made.push(change);
-        if let Err(error) = self.save() {
+        self.save().inspect_err(|_| {
             self.made.pop();
-            return Err(error);
-        }
-        change.make();
-        Ok(())
+        })
     }
 
     /// Undoes the chosen changes. Whatever could not be undone stays written down.
@@ -270,7 +303,10 @@ impl Watcher {
         let sound = watch(AUDIO, "audioOutputChanged,StateChanged", |_| {
             Some(Event::Output(output().unwrap_or(Output::Nothing)))
         });
-        let power = watch(POWER, "readyToSuspend", |_| Some(Event::Sleeping));
+        let power = watch(POWER, "readyToSuspend,outOfScreenSaver,notCharging", |line| {
+            let sleeping = line.starts_with("readyToSuspend");
+            Some(if sleeping { Event::Sleeping } else { Event::Awake })
+        });
         let drive = watch(DRIVE, DRIVE_EVENTS, |line| {
             let name = line.split_whitespace().next()?;
             Some(Event::Computer(
@@ -340,6 +376,8 @@ mod tests {
             Change::Door(Protocol::Udp, 5353),
             Change::Door(Protocol::Tcp, 40_000),
             Change::Bluetooth,
+            Change::Looking,
+            Change::Host,
         ];
         let changes = Changes { file: file.clone(), made: all.to_vec() };
         changes.save().unwrap();

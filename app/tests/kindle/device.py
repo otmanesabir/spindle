@@ -64,6 +64,30 @@ elif tool == "iptables":
     (state / "rules").write_text("\n".join(rules))
 elif tool == "devcap-get-feature":
     print(read(arguments[1], "0"))
+elif tool in ("insmod", "rmmod"):
+    modules = pathlib.Path(os.environ["SPINDLE_TEST_ROOT"]) / "proc/modules"
+    others = [line for line in modules.read_text().splitlines() if not line.startswith("spindle_port ")]
+    if tool == "insmod":
+        assert pathlib.Path(arguments[0]).read_bytes()[:4] == b"\x7fELF"
+        others.append("spindle_port 16384 0 - Live")
+    draft = modules.with_suffix(".new")
+    draft.write_text("\n".join(others) + "\n")
+    draft.rename(modules)
+elif tool == "aplay":
+    device = arguments[arguments.index("-D") + 1]
+    cards = pathlib.Path(os.environ["SPINDLE_TEST_ROOT"]) / "proc/asound/cards"
+    there = lambda: "USB-Audio" in cards.read_text()
+    if device != "plughw:0,0" or not there():
+        sys.exit(1)
+    with open(state / "sound", "ab") as sound:
+        while data := sys.stdin.buffer.read1(16384):
+            while (state / "stuck").exists():
+                time.sleep(0.05)
+            if not there():
+                sys.exit(1)
+            sound.write(data)
+            sound.flush()
+            time.sleep(len(data) / 176400)
 elif tool == "gst-launch-0.10":
     if read("audioOutputConnected", "0") == "0":
         sys.exit(1)

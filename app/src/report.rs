@@ -1,7 +1,7 @@
 //! A short log and a report the owner can share. Neither holds names, songs or sign-in details.
 
 use crate::engine::Paths;
-use crate::kindle;
+use crate::{kindle, port};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
@@ -44,11 +44,6 @@ fn memory() -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// Only whether there is one, because the list has the names of the owner's headphones.
-fn usb_card() -> bool {
-    fs::read_to_string("/proc/asound/cards").is_ok_and(|cards| cards.contains("USB-Audio"))
-}
-
 fn describe<T: std::fmt::Debug>(value: Option<T>) -> String {
     value.map_or("unknown".into(), |value| format!("{value:?}"))
 }
@@ -65,8 +60,9 @@ pub fn save(folder: &Path, paths: &Paths) -> io::Result<()> {
     line("Memory", memory());
     line("Online", kindle::online().to_string());
     line("Sound goes to", describe(kindle::output()));
-    line("USB-C headphones allowed", describe(kindle::usb_sound()));
-    line("USB-C headphones found", usb_card().to_string());
+    line("USB-C headphones turned on", folder.join(port::SWITCH).exists().to_string());
+    line("USB-C headphones possible", port::right_kernel().to_string());
+    line("USB-C headphones found", port::card().is_some().to_string());
     line("Battery", describe(kindle::battery()));
     if let Some(log) = LOG.get()
         && let Ok(log) = log.lock()

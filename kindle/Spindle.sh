@@ -62,7 +62,7 @@ whole_list() {
 # Sets where a file of the package is installed. Licences stay where they are.
 place() {
     case $1 in
-        spindle) file=$home/spindle ;;
+        spindle | port.ko) file=$home/$1 ;;
         player/*) file=$player/${1#player/} ;;
         *) return 1 ;;
     esac
@@ -112,7 +112,7 @@ finish() {
 }
 
 remove_copies() {
-    run rm -f "$home/spindle.new"
+    run rm -f "$home/spindle.new" "$home/port.ko.new"
     [ -z "$player" ] || run rm -f "$player"/*.new
 }
 

@@ -31,10 +31,11 @@ import zlib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent.parent / "kindle"))
 import test_install  # noqa: E402
+from port import KERNEL, Port  # noqa: E402
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
 SIZE = (1236, 1648)
 TOOLS = ["lipc-get-prop", "lipc-set-prop", "lipc-wait-event", "iptables", "gst-launch-0.10",
-         "devcap-get-feature"]
+         "aplay", "insmod", "rmmod"]
 PLAY, NEXT, LOUDER, CLOSE = (618, 1528), (830, 1528), (1112, 1528), (1128, 84)
 LIBRARY = (200, 84)
 # The Kindle has about 90 MB left for everything that is not its own. The emulator adds about 25 MB.
@@ -144,6 +145,7 @@ class Kindle:
         self.requests, self.devices, self.api_status = [], [], 200
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process, self.memory = b"", None, None, 0
+        self.port = None
         self.code, self.client = "good-code", "client-1"
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
@@ -154,6 +156,7 @@ class Kindle:
             "SPINDLE_DRIVE": str(self.drive), "SPINDLE_PROGRAM": str(self.player),
             "SPINDLE_TEST_SERVER": f"127.0.0.1:{self.server.server_port}",
             "SPINDLE_TEST_OFFLINE": str(self.state / "offline"),
+            "SPINDLE_TEST_ROOT": str(self.root / "system"),
         }
 
     def save_account(self, refresh):
@@ -270,6 +273,8 @@ class Kindle:
                 os.kill(int(pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        if self.port:
+            self.port.ended.set()
         self.server.shutdown()
         self.screen.terminate()
         self.screen.wait()
@@ -350,6 +355,13 @@ def offered_player(kindle):
 def playing(kindle):
     """Starts Spindle and plays from the now-playing screen."""
     kindle.start()
+    loads_a_song(kindle)
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > 100_000, "sound")
+    return kindle
+
+
+def loads_a_song(kindle):
     wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
     kindle.push(type="playback_state", is_active=True, status="paused", volume=30, item={
         "uri": "spotify:track:0", "decorations": {
@@ -359,9 +371,6 @@ def playing(kindle):
     time.sleep(0.4)
     kindle.tap((300, 1560))
     time.sleep(0.3)
-    kindle.tap(PLAY)
-    wait(lambda: kindle.sound() > 100_000, "sound")
-    return kindle
 
 
 def steady(read, seconds=1.0):
@@ -471,6 +480,219 @@ def usb_headphones(kindle):
     wait(lambda: kindle.commands()[-1] == "play", "play again")
 
 
+def with_port(kindle, **options):
+    """A Kindle whose owner has turned USB-C headphones on, with nothing connected."""
+    kindle.set("audioOutputConnected", "0")
+    kindle.port = Port(kindle, **options)
+    return kindle.port
+
+
+def looks(port):
+    wait(lambda: port.register("21") == 0x8B, "the port to look for headphones")
+
+
+def rests(port):
+    wait(port.usual, "the port as it was")
+    assert steady(lambda: (port.usual(), port.loads), 1.5), "the port was changed again"
+
+
+def on_the_port(kindle, plug="headphones"):
+    port = with_port(kindle)
+    port.plug = plug
+    kindle.start()
+    wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
+    kindle.start = lambda: None
+    time.sleep(1.2)
+    playing(kindle)
+    return port
+
+
+def programs(kindle, name):
+    return sum(call.split()[0] == name for call in kindle.lines("calls"))
+
+
+def usb_c_headphones_play(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    looks(port)
+    time.sleep(1.5)
+    assert port.loads == 0 and (port.driver / "usb_swc").read_text() == "0b11\n", "changed too much"
+    port.plug = "headphones"
+    wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones", 5)
+    time.sleep(1.2)
+    kindle.start = lambda: None
+    playing(kindle)
+    call = next(call for call in kindle.lines("calls") if call.startswith("aplay"))
+    assert call == "aplay -q -t raw -f S16_LE -D plughw:0,0 -r 44100 -c 2 -B 300000", call
+    assert programs(kindle, "gst-launch-0.10") == 0
+    kindle.screenshot("live-usb-c")
+    kindle.tap(PLAY)
+    silent(kindle)
+    before = kindle.sound()
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound after a pause")
+    kindle.stop()
+    assert port.usual() and not port.wrong and not (kindle.home / "changes").exists(), port.wrong
+
+
+def usb_c_headphones_are_pulled_out(kindle):
+    """Bluetooth headphones connected meanwhile stay silent until the owner presses play."""
+    port = on_the_port(kindle)
+    kindle.output(1)
+    assert not steady(kindle.sound, 0.5) and kindle.commands()[-1] != "pause", "Bluetooth took over"
+    port.plug = None
+    wait(lambda: kindle.commands()[-1] == "pause", "pause", 3)
+    silent(kindle)
+    rests(port)
+    assert programs(kindle, "gst-launch-0.10") == 0, "the sound moved by itself"
+    kindle.screenshot("live-usb-c-moved")
+    before = kindle.sound()
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound over Bluetooth")
+    kindle.output(0)
+    looks(port)
+    port.plug = "headphones"
+    wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones again")
+    time.sleep(1.2)
+    before, played = kindle.sound(), programs(kindle, "aplay")
+    kindle.tap(PLAY)
+    wait(lambda: kindle.sound() > before + 50_000, "sound on the port again")
+    assert programs(kindle, "aplay") > played and not port.wrong
+
+
+def a_computer_or_charger_gets_the_port(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    for plug in ("computer", "charger", "sink"):
+        looks(port)
+        port.plug = plug
+        rests(port)
+        lines = "0b11\n" if plug == "charger" else "0b10\n"
+        assert (port.driver / "usb_swc").read_text() == lines, "the computer's lines were cut"
+        assert port.loads <= (plug == "sink"), "headphones were seen in it"
+        port.plug = None
+        wait(lambda: not port.online, "the end of it")
+        kindle.event("notCharging")
+    looks(port)
+
+
+def a_computer_right_after_the_headphones(kindle):
+    port = on_the_port(kindle)
+    port.plug = "computer"
+    wait(lambda: kindle.commands()[-1] == "pause", "pause", 3)
+    rests(port)
+    assert (port.driver / "usb_swc").read_text() == "0b10\n", "the computer's lines were cut"
+
+
+def headphones_the_kindle_cannot_power(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    looks(port)
+    loads_a_song(kindle)
+    for number, plug in enumerate(("plain", "silent")):
+        port.plug = plug
+        wait(lambda: "USB-C headphones: " + ("Unpowered", "Silent")[number]
+             in (kindle.home / "log.txt").read_text(), "an explanation", 20)
+        rests(port)
+        assert port.loads == number, "tried more than once"
+        kindle.screenshot(f"live-usb-c-{plug}")
+        port.plug = None
+        kindle.tap(PLAY)
+        looks(port)
+
+
+def a_port_that_is_not_as_expected_is_left_alone(kindle):
+    port = with_port(kindle)
+    port.register("28", 0x14)
+    kindle.start()
+    time.sleep(1)
+    assert port.register("28") == 0x14 and port.register("21") == 0x89
+    port.register("28", 0x18)
+    (port.root / "chip/refuses").touch()
+    kindle.event("outOfScreenSaver")
+    time.sleep(1)
+    assert port.usual()
+    (port.root / "chip/refuses").unlink()
+    kindle.event("outOfScreenSaver")
+    looks(port)
+    (kindle.home / "port.ko").write_bytes(b"\x7fELF another add-on")
+    port.plug = "headphones"
+    rests(port)
+    assert port.loads == 0 and programs(kindle, "insmod") == 0, "an unknown add-on was loaded"
+
+
+def another_kernel_is_never_touched(kindle):
+    port = with_port(kindle, kernel=(KERNEL[0], KERNEL[1].replace("2026", "2027")))
+    (kindle.home / "changes").write_text("looking\nhost\n")
+    port.register("28", 0x14)
+    port.plug = "headphones"
+    kindle.start()
+    time.sleep(2)
+    assert port.register("28") == 0x14 and port.register("21") == 0x89 and port.loads == 0
+    assert not (kindle.home / "changes").exists()
+
+
+def turned_off_the_port_is_never_touched(kindle):
+    port = with_port(kindle, turned_on=False)
+    port.plug = "headphones"
+    kindle.start()
+    time.sleep(2)
+    assert port.usual() and port.loads == 0 and not (kindle.home / "changes").exists()
+
+
+def the_port_rests_while_the_kindle_sleeps(kindle):
+    port = on_the_port(kindle)
+    kindle.event("readyToSuspend")
+    time.sleep(1.5)
+    assert port.loaded(), "let go while music plays"
+    kindle.stop()
+    assert port.usual()
+    kindle.environment["SPINDLE_TEST_QUIET"] = "1"
+    del kindle.start
+    kindle.start()
+    wait(port.loaded, "the headphones")
+    time.sleep(2.5)
+    kindle.event("readyToSuspend")
+    rests(port)
+    kindle.event("outOfScreenSaver")
+    wait(port.loaded, "the headphones after sleeping")
+
+
+STEPS = ["look written down", "limit", "low power", "look", "host written down", "loaded", "joined",
+         "roles back", "limit back", "low power back", "lines back", "unloaded"]
+
+
+def killed_at_every_step_the_port_is_put_back(kindle):
+    port = with_port(kindle)
+    port.plug = "headphones"
+    for step in STEPS:
+        kindle.environment["SPINDLE_TEST_END"] = step
+        kindle.start()
+        if step in STEPS[7:]:
+            wait(port.loaded, "the headphones")
+            time.sleep(0.3)
+            kindle.process.terminate()
+        assert kindle.process.wait(15) == -signal.SIGKILL, step
+        del kindle.environment["SPINDLE_TEST_END"]
+        assert kindle.restore() == 0, step
+        wait(port.usual, f"the port as it was after {step}")
+        assert not (kindle.home / "changes").exists(), step
+
+
+def a_port_that_cannot_be_put_back_is_reported(kindle):
+    port = on_the_port(kindle)
+    kindle.set("fail-rmmod")
+    port.plug = None
+    wait(lambda: "Stuck" in (kindle.home / "log.txt").read_text(), "a note", 15)
+    kindle.screenshot("live-usb-c-stuck")
+    assert port.register("21") == 0x89, "the rest was not put back"
+    assert (kindle.home / "changes").read_text() == "host\n"
+    kindle.stop(signal.SIGKILL)
+    assert kindle.restore() == 1
+    (kindle.state / "fail-rmmod").unlink()
+    assert kindle.restore() == 0 and port.usual()
+
+
 def sound_never_moves_by_surprise(kindle):
     kindle.set("audioOutputConnected", "2")
     playing(kindle)
@@ -567,6 +789,21 @@ def reading_costs_little(kindle):
     assert kindle.picture() == page, "the book was disturbed"
     book.terminate()
     book.wait()
+
+
+def looking_for_usb_c_headphones_costs_little(kindle):
+    port = with_port(kindle)
+    kindle.start()
+    looks(port)
+    spends(kindle, "looking for USB-C headphones", cpu=3, wakes=3)
+    port.plug = "headphones"
+    wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
+    time.sleep(2)
+    spends(kindle, "USB-C headphones, no music", cpu=3, wakes=3)
+    port.plug = "charger"
+    rests(port)
+    time.sleep(1)
+    spends(kindle, "charging", cpu=1, wakes=0.5)
 
 
 def sleep_is_put_off_only_for_music(kindle):
@@ -1165,11 +1402,11 @@ SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
     and value.__code__.co_varnames[:1] == ("kindle",) and name not in (
-        "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in",
+        "with_port", "on_the_port", "loads_a_song", "looks", "rests", "programs", "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in",
         "offered_player", "without_player", "installed_with_a_sign_in",
     )
 ]
-ALONE = [a_tap_is_answered_quickly, reading_costs_little]
+ALONE = [a_tap_is_answered_quickly, reading_costs_little, looking_for_usb_c_headphones_costs_little]
 
 
 def check(scenario):

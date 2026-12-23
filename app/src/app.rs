@@ -5,6 +5,7 @@ use crate::jpeg::Image;
 use crate::kindle::{self, Output};
 use crate::model::*;
 use crate::oauth::Failure;
+use crate::port::Trouble;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,8 @@ pub enum Event {
     Engine(engine::Event),
     Kindle(kindle::Event),
     NoSound,
+    /// The headphones in the USB-C port cannot be used.
+    Headphones(Trouble),
     Battery {
         level: u8,
         charging: bool,
@@ -89,6 +92,8 @@ pub enum Effect {
     LoadArtwork(String),
     FindActiveDevice,
     StayAwake,
+    /// Lets go of USB-C headphones before the Kindle sleeps.
+    Rest,
     /// Switches Bluetooth on, so that headphones can connect.
     Listen,
     /// Ends Spotify's player, so that nothing uses the drive while a computer does.
@@ -446,7 +451,28 @@ impl App {
                 effects.push(Effect::SetUp);
                 effects
             }
-            Event::Kindle(kindle::Event::Sleeping) => self.stay_awake(now),
+            Event::Kindle(kindle::Event::Sleeping) => {
+                let effects = self.stay_awake(now);
+                if !effects.is_empty() {
+                    return effects;
+                }
+                // Nobody has pulled them out, so this is not the time to say that they are gone.
+                if self.output == Some(Output::Usb) {
+                    self.output = None;
+                }
+                vec![Effect::Rest]
+            }
+            Event::Kindle(kindle::Event::Awake) => Vec::new(),
+            Event::Headphones(trouble) => {
+                self.say(match trouble {
+                    Trouble::Unpowered => "Your Kindle can’t power these USB-C headphones",
+                    Trouble::Silent => {
+                        "The USB-C headphones didn’t answer. Plug them in again and press play."
+                    }
+                    Trouble::Stuck => "Restart your Kindle before you use its USB port again",
+                });
+                Vec::new()
+            }
             Event::NoSound => {
                 self.say("No sound. Check that your headphones are connected.");
                 self.pause(now)
@@ -860,8 +886,23 @@ mod tests {
         app.act(Action::PlayPause, paused);
         app.handle(Event::Engine(E::Playback(Playback::Paused)), paused + seconds(1));
         assert_eq!(app.handle(sleeping(), paused + seconds(599)), [Effect::StayAwake]);
-        assert_eq!(app.handle(sleeping(), paused + seconds(600)), []);
+        assert_eq!(app.handle(sleeping(), paused + seconds(600)), [Effect::Rest]);
         assert_eq!(app.next_tick(paused + seconds(600)), None);
+    }
+
+    #[test]
+    fn usb_headphones_are_let_go_before_sleep_without_a_message() {
+        let now = Instant::now();
+        let mut app = App::new();
+        let connected = |output| Event::Kindle(kindle::Event::Output(output));
+        app.handle(connected(Output::Usb), now);
+        assert_eq!(app.handle(Event::Kindle(kindle::Event::Sleeping), now), [Effect::Rest]);
+        assert_eq!(app.output, None);
+        app.handle(connected(Output::Nothing), now);
+        assert_eq!(app.model.message, None);
+        app.handle(connected(Output::Bluetooth), now);
+        assert_eq!(app.handle(Event::Kindle(kindle::Event::Sleeping), now), [Effect::Rest]);
+        assert_eq!(app.output, Some(Output::Bluetooth));
     }
 
     #[test]
@@ -871,7 +912,7 @@ mod tests {
         app.handle(Event::Engine(E::Playback(Playback::Loading)), now);
         let sleeping = || Event::Kindle(kindle::Event::Sleeping);
         assert_eq!(app.handle(sleeping(), now + seconds(599)), [Effect::StayAwake]);
-        assert_eq!(app.handle(sleeping(), now + seconds(600)), []);
+        assert_eq!(app.handle(sleeping(), now + seconds(600)), [Effect::Rest]);
         assert_eq!(app.act(Action::PlayPause, now + seconds(700)), [Effect::Pause]);
         assert_eq!(app.act(Action::PlayPause, now + seconds(1500)), [Effect::Resume]);
         assert_eq!(app.handle(sleeping(), now + seconds(1501)), [Effect::StayAwake]);

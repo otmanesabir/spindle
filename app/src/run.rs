@@ -8,6 +8,7 @@ use crate::http::{self, Method, Request};
 use crate::kindle::{self, Changes, Watcher};
 use crate::model::{Action, View};
 use crate::oauth::{self, Failure};
+use crate::port::{self, Ask, Port};
 use crate::report::note;
 use crate::settings::{self, Account, Folder};
 use crate::spotify::Spotify;
@@ -34,6 +35,8 @@ const FLASH: Duration = Duration::from_millis(120);
 
 enum Message {
     App(Event),
+    /// From the Kindle's own services.
+    Kindle(kindle::Event),
     /// From the player that was started as the given one.
     Engine(u32, engine::Event),
     Window(x11::Event),
@@ -78,11 +81,16 @@ struct Shared {
     /// Counts the players started, so nothing an earlier one still says is taken for the new one.
     player: AtomicU32,
     events: Sender<Message>,
+    port: Sender<Ask>,
 }
 
 impl Shared {
     fn send(&self, event: Event) {
         let _ = self.events.send(Message::App(event));
+    }
+
+    fn ask_port(&self, ask: Ask) {
+        let _ = self.port.send(ask);
     }
 
     fn engine(&self) -> Option<Arc<Engine>> {
@@ -117,6 +125,7 @@ pub fn run(places: Places) -> io::Result<()> {
     let (silence, silent) = channel();
     audio::listen(&places.paths.socket, output, silence)?;
     let (window, mut input) = x11::open(TITLE)?;
+    let (port, asks) = channel();
     let shared = Arc::new(Shared {
         places,
         engine: Mutex::default(),
@@ -124,6 +133,7 @@ pub fn run(places: Places) -> io::Result<()> {
         changes: Mutex::new(changes),
         player: AtomicU32::new(0),
         events: events.clone(),
+        port,
     });
     let sender = events.clone();
     thread::spawn(move || {
@@ -135,8 +145,15 @@ pub fn run(places: Places) -> io::Result<()> {
         let _ = sender.send(Message::Stop);
     });
     let sound = shared.clone();
-    thread::spawn(move || silent.iter().for_each(|_| sound.send(Event::NoSound)));
-    let watcher = Watcher::start(&events, |event| Message::App(Event::Kindle(event)));
+    thread::spawn(move || {
+        for _ in silent {
+            sound.send(Event::NoSound);
+            sound.ask_port(Ask::Check);
+        }
+    });
+    let headphones = shared.clone();
+    thread::Builder::new().name("port".into()).spawn(move || watch_port(&headphones, &asks))?;
+    let watcher = Watcher::start(&events, Message::Kindle);
 
     let mut runner = Runner {
         app: App::new(),
@@ -164,7 +181,12 @@ pub fn run(places: Places) -> io::Result<()> {
     if let Some(engine) = shared.engine.lock().unwrap().take() {
         engine.stop();
     }
-    shared.changes.lock().unwrap().undo(|_| true);
+    shared.changes.lock().unwrap().undo(|change| !change.is_port());
+    let port = port::finish();
+    let mut changes = shared.changes.lock().unwrap();
+    changes.undo(|change| port || !change.is_port());
+    // Stays locked, so that nothing is changed any more.
+    std::mem::forget(changes);
     let _ = std::fs::remove_file(&shared.places.paths.socket);
     let _ = std::fs::remove_file(shared.places.folder.path("control.socket"));
     note("stopped");
@@ -199,6 +221,7 @@ impl Runner {
             if output != Some(kindle::Output::Usb) {
                 listen(&shared);
             }
+            shared.ask_port(Ask::Look);
         });
         self.perform(vec![Effect::SetUp])
     }
@@ -242,6 +265,12 @@ impl Runner {
                 self.app.show_again()
             }
             Message::App(event) => self.app.handle(event, now),
+            Message::Kindle(event) => {
+                if let Some(ask) = about_port(event) {
+                    self.shared.ask_port(ask);
+                }
+                self.app.handle(Event::Kindle(event), now)
+            }
             Message::Engine(player, event) if player == self.shared.player.load(SeqCst) => {
                 self.app.handle(Event::Engine(event), now)
             }
@@ -376,7 +405,11 @@ impl Runner {
                     let _ = self.window.raise();
                 }
                 Effect::StayAwake => self.device.run(kindle::stay_awake),
-                Effect::Listen => self.device.run(move || listen(&shared)),
+                Effect::Listen => {
+                    shared.ask_port(Ask::Look);
+                    self.device.run(move || listen(&shared));
+                }
+                Effect::Rest => shared.ask_port(Ask::Rest),
                 Effect::Release => self.library.run(move || {
                     shared.player.fetch_add(1, SeqCst);
                     if let Some(engine) = shared.engine.lock().unwrap().take() {
@@ -426,6 +459,36 @@ impl Runner {
         }
         true
     }
+}
+
+/// `Sleeping` is not here, because the Kindle may be kept awake.
+fn about_port(event: kindle::Event) -> Option<Ask> {
+    match event {
+        kindle::Event::Output(kindle::Output::Bluetooth) => Some(Ask::Taken),
+        kindle::Event::Computer(true) => Some(Ask::Rest),
+        kindle::Event::Output(kindle::Output::Nothing)
+        | kindle::Event::Computer(false)
+        | kindle::Event::Awake => Some(Ask::Look),
+        kindle::Event::Output(kindle::Output::Usb) | kindle::Event::Sleeping => None,
+    }
+}
+
+fn watch_port(shared: &Shared, asks: &Receiver<Ask>) {
+    let port = Port {
+        switch: shared.places.drive.join(port::SWITCH),
+        add_on: shared.places.folder.path(port::ADD_ON_FILE),
+        changes: &shared.changes,
+        tell: &|trouble| {
+            shared.send(match trouble {
+                Some(trouble) => Event::Headphones(trouble),
+                None => {
+                    let output = kindle::output().unwrap_or(kindle::Output::Nothing);
+                    Event::Kindle(kindle::Event::Output(output))
+                }
+            });
+        },
+    };
+    port.watch(asks);
 }
 
 fn listen(shared: &Shared) {
