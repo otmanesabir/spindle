@@ -134,7 +134,7 @@ pub fn offer(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
 pub fn adopt(folder: &Folder, drive: &Path, client: &str) -> io::Result<()> {
     let path = drive.join(PAIR_NAME);
     // Left if the cable came out while the installer was writing.
-    remove(drive, &["sign-in.txt.new"]);
+    remove(drive, &["sign-in.txt.new", "sign-in-code.txt.new"]);
     let Ok(file) = File::open(&path) else { return Ok(()) };
     let mut text = String::new();
     let whole = file.take(2 * LONGEST_CODE).read_to_string(&mut text).is_ok();

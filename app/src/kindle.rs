@@ -1,13 +1,17 @@
 //! Talks to the Kindle through the command-line tools it ships with.
 
-use crate::port;
-use std::io::{self, BufRead, BufReader};
+use crate::report::note;
+use crate::{child, port};
+use std::io::{self, BufRead, BufReader, Lines};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const BLUETOOTH: &str = "com.lab126.btfd";
 const AUDIO: &str = "com.lab126.audiomgrd";
@@ -16,6 +20,11 @@ const DRIVE: &str = "com.lab126.volumd";
 const DISCOVERY_PORT: u16 = 5353;
 /// How long one request keeps the Kindle awake, in seconds.
 const AWAKE: &str = "300";
+/// The Kindle's tools usually answer at once.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How soon a watching program that has ended is started again. Doubles up to `SELDOM`.
+const AGAIN: Duration = Duration::from_secs(2);
+const SELDOM: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
@@ -53,14 +62,14 @@ pub fn end_with_us(command: &mut Command) -> &mut Command {
 }
 
 pub fn run(program: &str, arguments: &[&str]) -> Option<String> {
-    let output = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    output.status.success().then_some(text)
+    let patience = PATIENCE;
+    #[cfg(debug_assertions)]
+    let patience = std::env::var_os("SPINDLE_TEST_IMPATIENT").map_or(patience, |_| patience / 10);
+    let answer = child::answer(Command::new(program).args(arguments), patience);
+    if answer.is_none() {
+        note(&format!("{program} did not work"));
+    }
+    answer
 }
 
 fn get(service: &str, property: &str) -> Option<i32> {
@@ -142,19 +151,18 @@ fn closed(protocol: Protocol, port: u16) -> bool {
 }
 
 impl Change {
-    fn make(self) {
+    /// Returns whether it worked.
+    fn make(self) -> bool {
         match self {
-            Change::Door(protocol, port) => {
-                rule("-I", protocol, port);
-            }
+            Change::Door(protocol, port) => rule("-I", protocol, port),
             // Headphones that fall quiet are disconnected after a while. The service reads the
             // setting that prevents this only while its radio is starting, so it comes first.
             Change::Bluetooth => {
                 set(BLUETOOTH, "ensureBTconnection", "-i", "1");
-                set(BLUETOOTH, "BTenable", "-s", "1:1");
+                set(BLUETOOTH, "BTenable", "-s", "1:1")
             }
             // `port` makes these itself, because it has to look at the result.
-            Change::Looking | Change::Host => {}
+            Change::Looking | Change::Host => true,
         }
     }
 
@@ -218,13 +226,17 @@ impl Changes {
         std::fs::rename(draft, &self.file)
     }
 
-    /// Nothing is changed unless it could be written down first.
+    /// Nothing is changed unless it could be written down first. A change that failed, or that the
+    /// owner has reversed, is made again.
     pub fn make(&mut self, change: Change) -> io::Result<()> {
-        if !self.made.contains(&change) {
-            self.write_down(change)?;
-            change.make();
+        let again = self.made.contains(&change);
+        self.write_down(change)?;
+        let there =
+            again && matches!(change, Change::Door(protocol, port) if !closed(protocol, port));
+        match there || change.make() {
+            true => Ok(()),
+            false => Err(io::Error::other("the Kindle did not take a change")),
         }
-        Ok(())
     }
 
     /// What there is to put back, in that order. For the port it is the order tried on a Kindle.
@@ -275,28 +287,88 @@ impl Changes {
 }
 
 /// Listens to the Kindle's services without polling.
-pub struct Watcher(Vec<Child>);
+pub struct Watcher(Vec<Arc<Watch>>);
+
+/// One watching program, which is started again if it ends.
+#[derive(Default)]
+struct Watch {
+    child: Mutex<Option<Child>>,
+    ended: Condvar,
+    stopping: AtomicBool,
+}
+
+impl Watch {
+    fn start(&self, service: &str, names: &str) -> Option<Lines<BufReader<ChildStdout>>> {
+        let mut command = Command::new("lipc-wait-event");
+        command.args(["-m", service, names]);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        // Checked under the lock, so nothing can start once `stop` has looked for it.
+        let mut slot = self.child.lock().unwrap();
+        if self.stopping.load(SeqCst) {
+            return None;
+        }
+        let mut child = end_with_us(&mut command).spawn().ok()?;
+        let lines = BufReader::new(child.stdout.take()?).lines();
+        *slot = Some(child);
+        Some(lines)
+    }
+
+    /// Clears up after the program and waits. Returns false when it is not to be started again.
+    fn pause(&self, pause: Duration) -> bool {
+        let mut slot = self.child.lock().unwrap();
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let (_slot, _) =
+            self.ended.wait_timeout_while(slot, pause, |_| !self.stopping.load(SeqCst)).unwrap();
+        !self.stopping.load(SeqCst)
+    }
+
+    fn stop(&self) {
+        let mut slot = self.child.lock().unwrap();
+        self.stopping.store(true, SeqCst);
+        self.ended.notify_all();
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 impl Watcher {
-    /// The programs end with the calling thread, so that has to be one that stays.
     pub fn start<T: Send + 'static>(events: &Sender<T>, wrap: fn(Event) -> T) -> Self {
-        let watch = |service: &str, names: &str, read: fn(&str) -> Option<Event>| {
-            let mut command = Command::new("lipc-wait-event");
-            command.args(["-m", service, names]);
-            command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-            let mut child = end_with_us(&mut command).spawn().ok()?;
-            let lines = BufReader::new(child.stdout.take()?).lines();
-            let events = events.clone();
+        let watch = |service: &'static str,
+                     names: &'static str,
+                     read: fn(&str) -> Option<Event>| {
+            let (watch, events) = (Arc::new(Watch::default()), events.clone());
+            let ours = watch.clone();
+            // The program ends with the thread that starts it, so this one stays.
             thread::spawn(move || {
-                for line in lines.map_while(Result::ok) {
-                    if let Some(event) = read(&line)
-                        && events.send(wrap(event)).is_err()
-                    {
+                let mut pause = AGAIN;
+                loop {
+                    let start = Instant::now();
+                    for line in ours.start(service, names).into_iter().flatten() {
+                        let Ok(line) = line else { break };
+                        if let Some(event) = read(&line)
+                            && events.send(wrap(event)).is_err()
+                        {
+                            return;
+                        }
+                    }
+                    pause = if start.elapsed() > SELDOM { AGAIN } else { (pause * 2).min(SELDOM) };
+                    if !ours.pause(pause) {
                         return;
+                    }
+                    note(&format!("listens to {service} again"));
+                    // Whatever happened in between was missed. Only this can be asked for.
+                    if service == AUDIO {
+                        let output = output().unwrap_or(Output::Nothing);
+                        let _ = events.send(wrap(Event::Output(output)));
                     }
                 }
             });
-            Some(child)
+            watch
         };
         // The sound service is stopped when USB-C headphones are unplugged, so no answer means
         // that sound has nowhere to go.
@@ -313,7 +385,7 @@ impl Watcher {
                 ["userstoreIsLikelyToUnMount", "userstoreUnAvailable"].contains(&name),
             ))
         });
-        Self([sound, power, drive].into_iter().flatten().collect())
+        Self(vec![sound, power, drive])
     }
 }
 
@@ -322,10 +394,7 @@ const DRIVE_EVENTS: &str = "userstoreIsLikelyToUnMount,userstoreUnAvailable,\
 
 impl Drop for Watcher {
     fn drop(&mut self) {
-        for child in &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.0.iter().for_each(|watch| watch.stop());
     }
 }
 

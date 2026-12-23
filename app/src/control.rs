@@ -15,6 +15,8 @@ use std::time::Duration;
 
 const SHOW: u8 = b'o';
 const STOP: u8 = b'x';
+/// Ending includes putting settings back, with a limit of its own for each.
+const STOP_LIMIT: Duration = Duration::from_secs(60);
 
 pub enum Request {
     /// Show the window. The asker waits until the connection closes.
@@ -31,7 +33,12 @@ pub fn listen(path: &Path, act: impl Fn(Request) + Send + 'static) -> io::Result
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     thread::Builder::new().name("control".into()).spawn(move || {
-        for mut asker in listener.incoming().flatten() {
+        for asker in listener.incoming() {
+            let Ok(mut asker) = asker else {
+                // Usually too many open files, which does not get better by asking again at once.
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             let mut request = [0];
             let _ = asker.set_read_timeout(Some(Duration::from_secs(1)));
             match asker.read(&mut request) {
@@ -44,16 +51,30 @@ pub fn listen(path: &Path, act: impl Fn(Request) + Send + 'static) -> io::Result
     Ok(())
 }
 
+/// Whether the asker is still there. The Kindle ends it when the owner goes elsewhere.
+pub fn waits(mut asker: &UnixStream) -> bool {
+    let _ = asker.set_nonblocking(true);
+    matches!(asker.read(&mut [0]), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+}
+
 /// Sends a request and waits until it has been dealt with.
 fn ask(mut player: UnixStream, request: u8) -> io::Result<()> {
     player.write_all(&[request])?;
-    let _ = player.read(&mut [0]);
-    Ok(())
+    match player.read(&mut [0]) {
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Spindle did not end. Restart the Kindle and try again.",
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub fn stop(path: &Path) -> io::Result<()> {
     match UnixStream::connect(path) {
-        Ok(player) => ask(player, STOP),
+        Ok(player) => {
+            player.set_read_timeout(Some(STOP_LIMIT))?;
+            ask(player, STOP)
+        }
         Err(_) => Ok(()),
     }
 }

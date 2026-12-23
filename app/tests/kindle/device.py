@@ -2,7 +2,7 @@
 """Stands in for the Kindle's own tools. Its state is a folder of small files a test can change.
 
 It is called under the name of the tool it replaces. A file called `fail-<tool>` makes that tool
-fail, and every call is written to `calls`.
+fail, `hang-<tool>` makes it hang, and every call is written to `calls`.
 """
 
 import os
@@ -25,6 +25,9 @@ with open(state / "calls", "a") as calls:
     calls.write(" ".join([tool, *arguments]) + "\n")
 if (state / f"fail-{tool}").exists():
     sys.exit(1)
+
+while (state / f"hang-{tool}").exists():
+    time.sleep(0.1)
 
 if tool == "lipc-get-prop":
     value = read(arguments[1])

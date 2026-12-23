@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Stands in for Soloist: the same command line, WebSocket messages and sound link, no Spotify.
 
-Files in FAKE_KINDLE steer it: `unpaired`, `expired`, `crash`, and `push`, whose lines are sent
+Files in FAKE_KINDLE steer it: `unpaired`, `expired`, `crash`, `slow-version`, `dry` (it plays but
+sends no sound), and `push`, whose lines are sent
 to Spindle as they are.
 """
 
@@ -21,6 +22,7 @@ state = pathlib.Path(os.environ["FAKE_KINDLE"])
 arguments = sys.argv[1:]
 
 if arguments == ["--version"]:
+    time.sleep(3 if (state / "slow-version").exists() else 0)
     print("soloist stand-in")
     sys.exit(0)
 if arguments[0] == "setup-api-key":
@@ -115,6 +117,9 @@ def sound():
     replies, phase, corked = link.makefile("rb"), 0, False
     replies.read(8)
     while True:
+        if (state / "dry").exists():
+            time.sleep(0.02)
+            continue
         if not player.playing:
             if not corked:
                 link.sendall(message(3, b""))

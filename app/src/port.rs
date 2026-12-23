@@ -4,12 +4,13 @@
 //! and only once it has found some loads an add-on that turns the port around. Works with one
 //! kernel only, and touches nothing on any other.
 
+use crate::child;
 use crate::kindle::{self, Change, Changes, Output};
 use crate::report::note;
 use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::thread;
@@ -28,6 +29,7 @@ const CARDS: &str = "/proc/asound/cards";
 const POLL: Duration = Duration::from_secs(1);
 /// How long the port may take to turn around. It normally takes a tenth of a second.
 const TURN: Duration = Duration::from_secs(5);
+const TOOL_LIMIT: Duration = Duration::from_secs(10);
 
 // Registers of the MAX20342. 0x00 to 0x05 are cleared by reading and belong to its driver.
 const SUPPLY: u8 = 0x07;
@@ -558,8 +560,7 @@ fn tool(name: &str, argument: &std::ffi::OsStr) -> bool {
     let path = std::env::var("PATH").unwrap_or_default();
     let mut command = Command::new(name);
     command.arg(argument).env("PATH", format!("{path}:/sbin:/usr/sbin"));
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    command.status().is_ok_and(|status| status.success())
+    child::answer(&mut command, TOOL_LIMIT).is_some()
 }
 
 #[cfg(test)]

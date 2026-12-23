@@ -36,16 +36,21 @@ Init == stage = "starting" /\ screen = "starting" /\ ports = FALSE
 
 ----------------------------------------------------------------------------
 \* BEGIN ACTIONS
-Ports(to) == IF stage = "pairing" /\ to # "pairing" THEN {"close ports"}
+\* While a computer uses the drive, nothing that was still under way changes anything.
+Away == stage = "computer"
+
+Ports(to) == IF Away THEN {} ELSE IF stage = "pairing" /\ to # "pairing" THEN {"close ports"}
              ELSE IF to = "pairing" THEN {"open ports"} ELSE {}
 
-Shows(to) == IF to = "done" /\ stage # "done" THEN {"load"}
+Shows(to) == IF Away THEN {} ELSE IF to = "done" /\ stage # "done" THEN {"load"}
              ELSE IF to = "signin" /\ stage # "signin" THEN {"sign in"} ELSE {}
 
-Enter(to) ==
+GoOn(to) ==
     /\ stage' = to
     /\ screen' = IF to = stage THEN screen ELSE Message(to)
     /\ ports' = (to = "pairing")
+
+Enter(to) == IF Away THEN UNCHANGED <<stage, screen, ports>> ELSE GoOn(to)
 
 SetupSays(what) ==
     /\ event' = what
@@ -56,8 +61,17 @@ SetupSays(what) ==
 Unpaired ==
     /\ event' = "unpaired"
     /\ Enter("pairing")
-    /\ effects' = {"open ports"}
+    /\ effects' = IF Away THEN {} ELSE {"open ports"}
     /\ UNCHANGED music
+
+\* The ports let in everybody on the same Wi-Fi, so they do not stay open.
+NobodyChoosesIt ==
+    /\ stage = "pairing"
+    /\ event' = "nobody chooses it"
+    /\ Enter("failed")
+    /\ effects' = Ports("failed") \cup {"release"}
+    /\ sounds' = FALSE
+    /\ UNCHANGED song
 
 Paired ==
     /\ event' = "paired"
@@ -110,8 +124,8 @@ SignInNeeded ==
 \* The code from the computer came too late or was used before.
 SignInRefused ==
     /\ event' = "sign-in refused"
-    /\ stage' = "signin"
-    /\ screen' = IF stage = "signin" THEN screen ELSE "sign-in refused"
+    /\ stage' = IF Away THEN stage ELSE "signin"
+    /\ screen' = IF Away \/ stage = "signin" THEN screen ELSE "sign-in refused"
     /\ ports' = FALSE
     /\ effects' = Ports("signin") \cup Shows("signin")
     /\ UNCHANGED music
@@ -172,7 +186,7 @@ ComputerConnected ==
 ComputerGone ==
     /\ event' = "computer gone"
     /\ IF stage \in {"computer", "keys"}
-       THEN Enter("starting") /\ effects' = {"set up"}
+       THEN GoOn("starting") /\ effects' = {"set up"}
        ELSE effects' = {} /\ UNCHANGED <<stage, screen, ports>>
     /\ UNCHANGED music
 
@@ -197,7 +211,7 @@ TapReport ==
 
 ReportDone(saved) ==
     /\ event' = saved
-    /\ screen' = saved
+    /\ screen' = IF Away THEN screen ELSE saved
     /\ effects' = {}
     /\ UNCHANGED <<stage, ports, music>>
 \* END ACTIONS
@@ -205,7 +219,7 @@ ReportDone(saved) ==
 \* Setup work, Soloist and the network answer in any order, even long after they were asked.
 Next ==
     \/ \E what \in {"keys", "download", "failed", "starting"}: SetupSays(what)
-    \/ Unpaired \/ Paired \/ Unreachable \/ Expired \/ Broken \/ SignInNeeded \/ SignInRefused
+    \/ Unpaired \/ NobodyChoosesIt \/ Paired \/ Unreachable \/ Expired \/ Broken \/ SignInNeeded \/ SignInRefused
     \/ Waits \/ Reachable("spotify is back", "set up") \/ Reachable("back for the update", "update")
     \/ FileSaved \/ FileNotSaved \/ MusicStarts \/ NextSong \/ MusicStops
     \/ ComputerConnected \/ ComputerGone
@@ -225,7 +239,7 @@ PortsOnlyWhilePairing == ports = (stage = "pairing")
 PortsToldRight == [][
     /\ (ports' /\ ~ports => "open ports" \in effects')
     /\ (ports /\ ~ports' => "close ports" \in effects')
-    /\ (event' = "unpaired" => "open ports" \in effects')
+    /\ (event' = "unpaired" /\ ~Away => "open ports" \in effects')
     /\ ("open ports" \in effects' => ports')
     /\ ("close ports" \in effects' => ports /\ ~ports')]_vars
 
@@ -235,8 +249,13 @@ UnderWay == {"download", "starting", "unreachable", "pairing", "computer", "libr
              "sign-in refused", "playing"}
 AlwaysAWay == Buttons(screen) # {} \/ screen \in UnderWay
 
+\* Work that was under way when a computer took the drive says what it likes. Nobody could go on
+\* from its screen, because ejecting the Kindle only starts again from "computer".
+ComputerFirst == [][
+    Away /\ event' # "computer gone" => UNCHANGED <<stage, screen, ports>>]_vars
+
 \* The screen tells what is really missing.
-Honest == [][
+Honest == [][~Away =>
     /\ (event' \in {"unpaired", "expired", "broken", "unreachable", "waits for spotify",
                    "sign-in expired", "sign-in refused", "computer connected"}
             => stage' = CASE event' = "unpaired" -> "pairing" [] event' = "expired" -> "outdated"
@@ -244,6 +263,7 @@ Honest == [][
                         [] event' \in {"sign-in expired", "sign-in refused"} -> "signin"
                         [] OTHER -> "computer")
     /\ (event' \in {"keys", "download", "failed", "starting"} => stage' = event')
+    /\ (event' = "nobody chooses it" => stage = "pairing" /\ stage' = "failed")
     /\ (event' = "paired" => stage' = IF stage \in {"starting", "unreachable", "pairing"} THEN "done" ELSE stage)
     /\ (stage' # stage => screen' = IF event' = "sign-in refused" THEN event' ELSE Message(stage'))
     /\ (screen' = "no sign-in file" /\ screen # screen' => event' = screen' /\ stage = "signin")
@@ -282,10 +302,10 @@ MusicIsShown == [][
     /\ (event' = "next song" => sounds /\ "stay awake" \in effects')]_vars
 
 \* A sign-in screen leaves the music alone. It ends only with the player.
+Ends == {"expired", "broken", "unreachable", "computer connected", "nobody chooses it", "music stops"}
 MusicGoesOn == [][
-    /\ (event' \in {"expired", "broken", "unreachable", "computer connected", "music stops"} => ~sounds')
-    /\ (sounds /\ ~sounds'
-            => event' \in {"expired", "broken", "unreachable", "computer connected", "music stops"})
+    /\ (event' \in Ends => ~sounds')
+    /\ (sounds /\ ~sounds' => event' \in Ends)
     /\ (~sounds /\ sounds' => event' = "music starts")
     /\ (event' = "music stops" => sounds)
     /\ (song => song')
@@ -301,5 +321,5 @@ Quiet == [][
     /\ ("set up" \in effects' => event' \in {"tap retry", "computer gone", "spotify is back"})
     /\ ("update" \in effects' => (event' = "tap retry" /\ stage = "outdated")
             \/ event' = "back for the update")
-    /\ ("release" \in effects' => event' = "computer connected")]_vars
+    /\ ("release" \in effects' <=> event' \in {"computer connected", "nobody chooses it"})]_vars
 =============================================================================

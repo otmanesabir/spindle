@@ -166,12 +166,19 @@ pub fn run(places: Places) -> io::Result<()> {
         library: Worker::start("library")?,
         pictures: Worker::start("pictures")?,
         checked: None,
+        battery_every: BATTERY_EVERY,
         window,
         shared: shared.clone(),
     };
     #[cfg(debug_assertions)]
-    if let Some(limit) = std::env::var("SPINDLE_TEST_QUIET").ok().and_then(|v| v.parse().ok()) {
-        runner.app.quiet_limit = Duration::from_secs(limit);
+    {
+        let seconds = |name| std::env::var(name).ok()?.parse().ok().map(Duration::from_secs);
+        if let Some(limit) = seconds("SPINDLE_TEST_QUIET") {
+            runner.app.quiet_limit = limit;
+        }
+        if let Some(every) = seconds("SPINDLE_TEST_TEND") {
+            (runner.app.quiet_tick, runner.battery_every) = (every, every);
+        }
     }
     let result = match runner.begin() {
         true => runner.work(&received),
@@ -207,6 +214,7 @@ struct Runner {
     library: Worker,
     pictures: Worker,
     checked: Option<Instant>,
+    battery_every: Duration,
     shared: Arc<Shared>,
 }
 
@@ -229,14 +237,14 @@ impl Runner {
     fn work(&mut self, received: &Receiver<Message>) -> io::Result<()> {
         loop {
             self.draw()?;
+            self.app.heard = Some(audio::heard());
             let wait = self.app.next_tick(Instant::now());
             let first = match wait.map(|wait| received.recv_timeout(wait)) {
                 None => received.recv().map_err(io::Error::other)?,
                 Some(Ok(message)) => message,
                 Some(Err(RecvTimeoutError::Timeout)) => {
                     self.check_device();
-                    let effects = self.app.tick(Instant::now());
-                    if !self.perform(effects) {
+                    if !self.tick() {
                         return Ok(());
                     }
                     continue;
@@ -248,12 +256,29 @@ impl Runner {
                     return Ok(());
                 }
             }
+            // Messages that keep coming must not put this off for ever.
+            if wait.is_some() {
+                if self.battery_due() {
+                    self.check_device();
+                }
+                if !self.tick() {
+                    return Ok(());
+                }
+            }
         }
+    }
+
+    /// Returns false when it is time to stop.
+    fn tick(&mut self) -> bool {
+        self.app.heard = Some(audio::heard());
+        let effects = self.app.tick(Instant::now());
+        self.perform(effects)
     }
 
     /// Returns false when it is time to stop.
     fn take(&mut self, message: Message) -> bool {
         let now = Instant::now();
+        self.app.heard = Some(audio::heard());
         let effects = match message {
             Message::Stop | Message::Window(x11::Event::Close) => return false,
             Message::Control(control::Request::Stop(asker)) => {
@@ -261,6 +286,7 @@ impl Runner {
                 return false;
             }
             Message::Control(control::Request::Show(asker)) => {
+                self.askers.retain(control::waits);
                 self.askers.push(asker);
                 self.app.show_again()
             }
@@ -357,8 +383,14 @@ impl Runner {
         Ok(())
     }
 
+    /// Music that starts is checked at once, or an empty battery would play on until next time.
+    fn battery_due(&self) -> bool {
+        let started = self.app.playing_since;
+        self.checked.is_none_or(|at| at.elapsed() >= self.battery_every || started > Some(at))
+    }
+
     fn check_device(&mut self) {
-        let battery = self.checked.is_none_or(|at| at.elapsed() >= BATTERY_EVERY);
+        let battery = self.battery_due();
         if battery {
             self.checked = Some(Instant::now());
         }
@@ -410,12 +442,17 @@ impl Runner {
                     self.device.run(move || listen(&shared));
                 }
                 Effect::Rest => shared.ask_port(Ask::Rest),
-                Effect::Release => self.library.run(move || {
+                Effect::Release => {
+                    // A computer waits for this, so it does not queue behind the library.
                     shared.player.fetch_add(1, SeqCst);
-                    if let Some(engine) = shared.engine.lock().unwrap().take() {
-                        engine.stop();
-                    }
-                }),
+                    thread::spawn(move || {
+                        // Stays locked until the player has ended, so no second one starts.
+                        let mut slot = shared.engine.lock().unwrap();
+                        if let Some(engine) = slot.take() {
+                            engine.stop();
+                        }
+                    });
+                }
                 Effect::Pairing(open) => self.device.run(move || doors(&shared, open)),
                 Effect::Play { collection, track } => {
                     self.library.run(move || play(&shared, &collection, track.as_deref()));
@@ -439,8 +476,8 @@ impl Runner {
                         shared.send(Event::Artwork(url, picture));
                     });
                 }
-                Effect::SetUp => self.library.run(move || shared.send(set_up(&shared, false))),
-                Effect::Update => self.library.run(move || shared.send(set_up(&shared, true))),
+                Effect::SetUp => self.library.run(move || set_up(&shared, false)),
+                Effect::Update => self.library.run(move || set_up(&shared, true)),
                 Effect::SignIn => self.library.run(move || {
                     let offered =
                         shared.spotify.lock().unwrap().as_ref().map(Spotify::offer_sign_in);
@@ -498,8 +535,8 @@ fn listen(shared: &Shared) {
 }
 
 fn doors(shared: &Shared, open: bool) {
-    let mut changes = shared.changes.lock().unwrap();
     if !open {
+        let mut changes = shared.changes.lock().unwrap();
         if !changes.close_doors() {
             note("a pairing port could not be closed yet");
         }
@@ -510,12 +547,16 @@ fn doors(shared: &Shared, open: bool) {
         thread::sleep(Duration::from_millis(if attempt == 0 { 0 } else { 200 }));
         shared.engine()?.process().and_then(kindle::public_port)
     });
-    let result = match port {
-        Some(port) => changes.open_doors(port),
-        None => Err(io::Error::other("the player has no pairing port")),
+    let Some(port) = port else {
+        note("the player has no pairing port");
+        return;
     };
-    if let Err(error) = result {
-        note(&format!("pairing: {error}"));
+    for _ in 0..3 {
+        match shared.changes.lock().unwrap().open_doors(port) {
+            Ok(()) => return,
+            Err(error) => note(&format!("pairing: {error}")),
+        }
+        thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -545,8 +586,15 @@ fn picture(url: &str) -> Option<jpeg::Image> {
 }
 
 /// Does whatever is still missing and starts the engine. Safe to run again at any time.
-fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
+fn set_up(shared: &Arc<Shared>, update: bool) {
     let player = shared.player.fetch_add(1, SeqCst) + 1;
+    let next = start(shared, player, update);
+    if shared.player.load(SeqCst) == player {
+        shared.send(Event::Setup(next));
+    }
+}
+
+fn start(shared: &Arc<Shared>, player: u32, update: bool) -> Setup {
     if let Some(engine) = shared.engine.lock().unwrap().take() {
         engine.stop();
     }
@@ -561,12 +609,19 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
                 true
             });
         }
-        return Event::Setup(next);
+        return next;
     }
     let (events, received) = channel();
-    match Engine::start(shared.places.paths.clone(), events) {
-        Ok(engine) => *shared.engine.lock().unwrap() = Some(engine),
-        Err(error) => return Event::Setup(Setup::Failed(explain(&error))),
+    {
+        // Checked under the lock, so nothing starts once `Release` has looked for it.
+        let mut slot = shared.engine.lock().unwrap();
+        if shared.player.load(SeqCst) != player {
+            return Setup::Starting;
+        }
+        match Engine::start(shared.places.paths.clone(), events) {
+            Ok(engine) => *slot = Some(engine),
+            Err(error) => return Setup::Failed(explain(&error)),
+        }
     }
     let forward = shared.clone();
     thread::spawn(move || {
@@ -600,7 +655,7 @@ fn set_up(shared: &Arc<Shared>, update: bool) -> Event {
             });
         }
     });
-    Event::Setup(Setup::Starting)
+    Setup::Starting
 }
 
 /// Tries something until it works, unless the player it is for has been replaced.
@@ -634,6 +689,9 @@ fn prepare(shared: &Shared, update: bool) -> io::Result<Option<Setup>> {
     let Places { paths, folder, drive } = &shared.places;
     let file = drive.join("setup.txt");
     let setup = settings::read_setup(&file);
+    install::tidy(paths);
+    // Left if the cable came out while the installer was writing.
+    let _ = settings::erase(&drive.join("setup.txt.new"));
     let mut account = folder.account().unwrap_or_default();
     if let Some(client) = &setup.client
         && *client != account.client

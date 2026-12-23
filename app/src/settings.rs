@@ -5,7 +5,7 @@
 use crate::json::Json;
 use crate::oauth::SignIn;
 use std::fs::{self, File, Permissions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -87,9 +87,15 @@ impl Folder {
     }
 }
 
+/// Longer than any file that Spindle or its installer puts on the drive.
+const LONGEST: u64 = 64 * 1024;
+
 /// Reads `setup.txt`, which is on the USB-visible part of the Kindle.
 pub fn read_setup(path: &Path) -> Setup {
-    let text = fs::read_to_string(path).unwrap_or_default();
+    let mut text = String::new();
+    if let Ok(file) = File::open(path) {
+        let _ = file.take(LONGEST).read_to_string(&mut text);
+    }
     let mut setup = Setup::default();
     for line in text.lines() {
         let Some((name, value)) = line.split_once('=') else { continue };
@@ -109,9 +115,9 @@ pub fn read_setup(path: &Path) -> Setup {
 
 /// Removes a file with something private in it from the USB-visible part of the Kindle.
 pub fn erase(path: &Path) -> io::Result<()> {
-    let length = fs::metadata(path)?.len() as usize;
     let mut file = File::options().write(true).open(path)?;
-    file.write_all(&vec![b' '; length])?;
+    let length = file.metadata()?.len().min(LONGEST);
+    file.write_all(&vec![b' '; length as usize])?;
     file.sync_all()?;
     fs::remove_file(path)
 }
@@ -150,6 +156,15 @@ mod tests {
         assert_eq!(setup, Setup { client: Some("abc123".into()), key: Some("k-9".into()) });
         erase(&path).unwrap();
         assert_eq!(read_setup(&path), Setup::default());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_huge_file_on_the_drive_costs_no_memory() {
+        let path = temporary("huge");
+        File::create(&path).unwrap().set_len(1 << 40).unwrap();
+        assert_eq!(read_setup(&path), Setup::default());
+        erase(&path).unwrap();
         assert!(!path.exists());
     }
 }

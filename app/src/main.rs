@@ -1,5 +1,6 @@
 mod app;
 mod audio;
+mod child;
 mod control;
 mod draw;
 mod engine;

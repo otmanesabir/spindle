@@ -13,12 +13,16 @@ const MAX_LOG: u64 = 64 * 1024;
 
 static LOG: OnceLock<Mutex<(PathBuf, File)>> = OnceLock::new();
 
-/// Keeps the previous log if it is still short, so a crash can be looked at afterwards.
-pub fn start(path: PathBuf) -> io::Result<()> {
-    if fs::metadata(&path).is_ok_and(|log| log.len() > MAX_LOG) {
-        fs::remove_file(&path)?;
+/// Opens the log. A long one is kept as the previous one, so there are never more than two.
+fn open(path: &Path) -> io::Result<File> {
+    if fs::metadata(path).is_ok_and(|log| log.len() > MAX_LOG) {
+        fs::rename(path, path.with_extension("old"))?;
     }
-    let file = File::options().create(true).append(true).open(&path)?;
+    File::options().create(true).append(true).open(path)
+}
+
+pub fn start(path: PathBuf) -> io::Result<()> {
+    let file = open(&path)?;
     let _ = LOG.set(Mutex::new((path, file)));
     Ok(())
 }
@@ -29,6 +33,11 @@ pub fn note(text: &str) {
         && let Ok(mut log) = log.lock()
     {
         let _ = writeln!(log.1, "{seconds} {text}");
+        if log.1.metadata().is_ok_and(|file| file.len() > MAX_LOG)
+            && let Ok(file) = open(&log.0)
+        {
+            log.1 = file;
+        }
     }
 }
 
@@ -68,7 +77,26 @@ pub fn save(folder: &Path, paths: &Paths) -> io::Result<()> {
         && let Ok(log) = log.lock()
     {
         text += "\n";
-        text += &fs::read_to_string(&log.0).unwrap_or_default();
+        for path in [log.0.with_extension("old"), log.0.clone()] {
+            text += &fs::read_to_string(path).unwrap_or_default();
+        }
     }
     fs::write(folder.join("report.txt"), text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_log_becomes_the_previous_one() {
+        let path = std::env::temp_dir().join(format!("spindle-log-{}.txt", std::process::id()));
+        fs::write(&path, vec![b'x'; MAX_LOG as usize + 1]).unwrap();
+        open(&path).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        let old = path.with_extension("old");
+        assert_eq!(fs::metadata(&old).unwrap().len(), MAX_LOG + 1);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(old).unwrap();
+    }
 }

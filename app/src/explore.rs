@@ -99,6 +99,7 @@ const PLAYBACK: &[Step] = &[
     ("wait", |app, now| {
         app.next_tick(*now)?;
         *now += PERIOD;
+        app.heard = Some(*now);
         Some(app.tick(*now))
     }),
 ];
@@ -211,6 +212,10 @@ const SETUP: &[Step] = &[
         event(app, *now, Event::Kindle(kindle::Event::Computer(true)))
     }),
     ("computer gone", |app, now| event(app, *now, Event::Kindle(kindle::Event::Computer(false)))),
+    ("nobody chooses it", |app, now| {
+        *now = app.pairing_since? + app.quiet_limit;
+        Some(app.tick(*now))
+    }),
     ("tap retry", |app, now| button(app, *now, Action::Retry)),
     ("tap sign in", |app, now| button(app, *now, Action::SignIn)),
     ("tap report", |app, now| button(app, *now, Action::SaveReport)),

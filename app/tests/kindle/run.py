@@ -65,6 +65,8 @@ class Spotify(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
         host, path = self.headers["Host"], urllib.parse.urlsplit(self.path)
         kindle.requests.append((self.command, host, self.path, body))
+        if "/v1/playlists/" in path.path:
+            time.sleep(kindle.library_delay)
         if kindle.api_status != 200 and host == "api.spotify.com":
             return self.reply(kindle.api_status)
         if host == "accounts.spotify.com":
@@ -146,7 +148,7 @@ class Kindle:
         self.free_account, self.accounts_status, self.accounts_delay = False, 200, 0
         self.archive, self.challenge, self.process, self.memory = b"", None, None, 0
         self.port = None
-        self.code, self.client = "good-code", "client-1"
+        self.code, self.client, self.library_delay = "good-code", "client-1", 0
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Spotify)
         self.server.kindle = self
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -795,6 +797,8 @@ def looking_for_usb_c_headphones_costs_little(kindle):
     port = with_port(kindle)
     kindle.start()
     looks(port)
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    time.sleep(2)
     spends(kindle, "looking for USB-C headphones", cpu=3, wakes=3)
     port.plug = "headphones"
     wait(lambda: "USB-Audio" in port.cards.read_text(), "the headphones")
@@ -815,9 +819,12 @@ def sleep_is_put_off_only_for_music(kindle):
 
 
 def battery_runs_out(kindle):
+    """Also when it was empty before the music started."""
     kindle.set("battLevel", "4")
-    playing(kindle)
-    wait(lambda: kindle.commands()[-1] == "pause", "pause at 4%", 25)
+    kindle.start()
+    loads_a_song(kindle)
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-2:] == ["play", "pause"], "pause at 4%", 5)
 
 
 def song(kindle, number):
@@ -990,6 +997,177 @@ def closing_puts_everything_back(kindle):
     assert kindle.lines("BTstate") == ["0"]
     left = subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/"], capture_output=True)
     assert left.stdout == b"", "helper programs still run"
+
+
+def computer_comes_during_setup(kindle):
+    """The start that was under way must not bring its screen or its player back."""
+    kindle.set("slow-version")
+    kindle.start()
+    time.sleep(1)
+    kindle.connect()
+    time.sleep(4)
+    assert not kindle.lines("starts"), "a player uses the drive"
+    (kindle.state / "slow-version").unlink()
+    kindle.eject()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library", 15)
+
+
+def computer_does_not_wait_for_the_library(kindle):
+    playing(kindle)
+    kindle.library_delay = 6
+    kindle.tap(LIBRARY)
+    time.sleep(0.4)
+    kindle.tap((600, 480))
+    wait(lambda: any("/v1/playlists/" in r[2] for r in kindle.requests), "the songs to be asked for")
+    kindle.event("userstoreIsLikelyToUnMount")
+    wait(lambda: not alive(kindle.lines("starts")[-1]), "the player to let go of the drive", 3)
+
+
+def computer_leaves_at_once(kindle):
+    """Two players must never share their data, however quickly the cable comes out again."""
+    playing(kindle)
+    first = kindle.lines("starts")[-1]
+    kindle.event("userstoreIsLikelyToUnMount")
+    time.sleep(0.1)
+    kindle.event("userstoreNotUnMountingNevermind")
+    wait(lambda: kindle.lines("starts")[-1] != first, "another player")
+    assert not alive(first), "two players at once"
+
+
+def battery_runs_out_while_messages_come(kindle):
+    kindle.environment["SPINDLE_TEST_TEND"] = "2"
+    playing(kindle)
+    kindle.tap(CLOSE)
+    kindle.set("battLevel", "4")
+    end = time.time() + 8
+    while kindle.commands()[-1] != "pause":
+        assert time.time() < end, "the battery was never looked at"
+        kindle.push(type="volume_changed", volume=30)
+        time.sleep(0.3)
+
+
+def a_tool_hangs(kindle):
+    """Spindle gives up on it, plays on and can still end."""
+    kindle.environment["SPINDLE_TEST_IMPATIENT"] = "1"
+    kindle.set("BTstate", "0")
+    kindle.set("hang-lipc-set-prop")
+    playing(kindle)
+    subprocess.run([PROGRAM, "stop"], env=kindle.environment, check=True, timeout=15)
+    assert kindle.process.wait(2) == 0
+    (kindle.state / "hang-lipc-set-prop").unlink()
+    assert kindle.restore() == 0
+
+
+def listening_programs_end(kindle):
+    playing(kindle)
+    listening = f"{kindle.root}/bin/lipc-wait-event"
+    count = lambda: len(subprocess.run(["pgrep", "-f", listening], capture_output=True).stdout.split())
+    before = count()
+    subprocess.run(["pkill", "-f", listening])
+    kindle.output(0)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause for headphones that left meanwhile", 8)
+    wait(lambda: count() == before, "all of them again", 8)
+    kindle.output(1)
+    assert steady(lambda: len(kindle.commands())), "music restarted by itself"
+    kindle.tap(PLAY)
+    wait(lambda: kindle.commands()[-1] == "play", "play")
+    kindle.output(0)
+    wait(lambda: kindle.commands()[-1] == "pause", "pause")
+
+
+def a_player_hangs_while_playing(kindle):
+    kindle.environment["SPINDLE_TEST_QUIET"] = "3"
+    playing(kindle)
+    kindle.tap(CLOSE)
+    os.kill(int(kindle.lines("starts")[-1]), signal.SIGSTOP)
+    assert kindle.process.wait(12) == 0
+    assert not alive(kindle.lines("starts")[-1])
+
+
+def sound_runs_dry(kindle):
+    """The Kindle's sound program does not stay open for a player that sends nothing."""
+    playing(kindle)
+    gst = lambda: subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/gst"], capture_output=True).stdout
+    kindle.set("dry")
+    assert gst()
+    wait(lambda: not gst(), "the sound program to end", 25)
+    (kindle.state / "dry").unlink()
+    before = kindle.sound()
+    wait(lambda: kindle.sound() > before, "sound again")
+
+
+def bluetooth_is_switched_on_again(kindle):
+    kindle.set("BTstate", "0")
+    kindle.set("audioOutputConnected", "0")
+    kindle.set("fail-lipc-set-prop")
+    kindle.start()
+    loads_a_song(kindle)
+    wait(lambda: any("BTenable" in call for call in kindle.lines("calls")), "a first try")
+    (kindle.state / "fail-lipc-set-prop").unlink()
+    for _ in range(2):
+        kindle.tap(PLAY)
+        wait(lambda: kindle.lines("BTstate") == ["1"], "Bluetooth")
+        kindle.set("BTstate", "0")
+    assert kindle.stop() == 0
+    assert kindle.lines("BTstate") == ["0"]
+
+
+def firewall_fails_once(kindle):
+    kindle.set("unpaired")
+    kindle.set("fail-iptables")
+    kindle.start()
+    wait(lambda: any("iptables" in call for call in kindle.lines("calls")), "a first try")
+    (kindle.state / "fail-iptables").unlink()
+    wait(lambda: len(kindle.lines("rules")) == 2, "both ports")
+    kindle.stop()
+    assert not kindle.lines("rules")
+
+
+def many_taps_leave_nothing_open(kindle):
+    playing(kindle)
+    files = lambda: len(os.listdir(f"/proc/{kindle.process.pid}/fd"))
+    before = files()
+    for _ in range(20):
+        book = subprocess.Popen([PROGRAM], env=kindle.environment)
+        time.sleep(0.15)
+        book.kill()
+        book.wait()
+    assert files() <= before + 4, f"{before} files became {files()}"
+
+
+def nobody_pairs(kindle):
+    """The ports let in everybody on the same Wi-Fi, so they are closed after a while."""
+    kindle.set("unpaired")
+    kindle.environment["SPINDLE_TEST_QUIET"] = "3"
+    kindle.start()
+    wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
+    wait(lambda: not kindle.lines("rules"), "closed ports")
+    wait(lambda: not alive(kindle.lines("starts")[-1]), "the player to end")
+    (kindle.state / "unpaired").unlink()
+    kindle.press_button()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+
+
+def nobody_pairs_behind_a_book(kindle):
+    kindle.set("unpaired")
+    kindle.environment["SPINDLE_TEST_QUIET"] = "4"
+    kindle.start()
+    wait(lambda: len(kindle.lines("rules")) == 2, "open ports")
+    book = subprocess.Popen(["xlogo", "-geometry", "1236x1648+0+0"], env=kindle.environment)
+    assert kindle.process.wait(12) == 0
+    assert not kindle.lines("rules")
+    book.kill()
+    book.wait()
+
+
+def a_download_was_cut_short(kindle):
+    left = kindle.player / "download"
+    left.mkdir()
+    (left / "soloist.tar.gz").write_bytes(b"half")
+    (kindle.drive / "setup.txt.new").write_text("soloist_key = secret")
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "the library")
+    assert not left.exists() and not (kindle.drive / "setup.txt.new").exists()
 
 
 def nobody_listens(kindle, limit=3):

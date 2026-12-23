@@ -1,15 +1,19 @@
 //! Fetches Soloist from Spotify. It may not be passed on, so every Kindle gets its own copy.
 
+use crate::child;
 use crate::engine::Paths;
 use crate::http;
+use crate::kindle::end_with_us;
 use crate::report::note;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 const URL: &str = "https://soloist-builds.spotifycdn.com/soloist_release_arm32.tar.gz";
 const MAX_ARCHIVE: u64 = 64 << 20;
+const UNPACK_LIMIT: Duration = Duration::from_secs(300);
 
 fn find(folder: &Path) -> Option<PathBuf> {
     let direct = folder.join("soloist");
@@ -18,6 +22,11 @@ fn find(folder: &Path) -> Option<PathBuf> {
     }
     let folders = fs::read_dir(folder).ok()?.flatten();
     folders.map(|entry| entry.path().join("soloist")).find(|path| path.is_file())
+}
+
+/// Removes what a download that was cut short has left behind.
+pub fn tidy(paths: &Paths) {
+    let _ = fs::remove_dir_all(paths.program.join("download"));
 }
 
 /// Downloads a new copy, checks that it runs, and only then replaces the old one.
@@ -49,31 +58,31 @@ fn swap(paths: &Paths, folder: &Path) -> io::Result<()> {
     let found = find(folder).ok_or_else(|| io::Error::other("The download was incomplete."))?;
     let (new, old) = (paths.program.join("soloist"), folder.join("previous"));
     let replaced = fs::rename(&new, &old).is_ok();
-    fs::rename(found, &new)?;
-    if paths.version().is_some() {
-        return Ok(());
+    let result = match fs::rename(found, &new) {
+        Ok(()) if paths.version().is_some() => return Ok(()),
+        Ok(()) => io::Error::other("The new version doesn’t run on this Kindle."),
+        Err(error) => error,
+    };
+    match replaced {
+        true => fs::rename(old, new)?,
+        false => _ = fs::remove_file(new),
     }
-    if replaced {
-        fs::rename(old, new)?;
-    } else {
-        fs::remove_file(new)?;
-    }
-    Err(io::Error::other("The new version doesn’t run on this Kindle."))
+    Err(result)
 }
 
 fn unpack(archive: &Path, folder: &Path) -> io::Result<()> {
-    let status = Command::new("tar")
+    let mut command = Command::new("tar");
+    command
         .arg("-xzf")
         .arg(archive)
         .arg("-C")
         .arg(folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    match status.success() {
-        true => Ok(()),
-        false => Err(io::Error::other("The download was damaged, or your Kindle is full.")),
+        .stderr(Stdio::null());
+    match child::wait(&mut end_with_us(&mut command).spawn()?, UNPACK_LIMIT) {
+        Ok(status) if status.success() => Ok(()),
+        _ => Err(io::Error::other("The download was damaged, or your Kindle is full.")),
     }
 }
 

@@ -1,5 +1,6 @@
 //! Runs Soloist, Spotify's own headless player, and talks to it over its local WebSocket.
 
+use crate::child;
 use crate::http;
 use crate::json::Json;
 use crate::kindle::end_with_us;
@@ -16,6 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const DEVICE_NAME: &str = "Spindle";
+/// Starting the player for a short question. The first time, the Kindle reads it from storage.
+const PLAYER_LIMIT: Duration = Duration::from_secs(60);
 const LOADER: &str = "ld-linux-armhf.so.3";
 const CACHE_MEGABYTES: &str = "100";
 const EXPIRED: i32 = 10;
@@ -81,9 +84,7 @@ impl Paths {
     }
 
     pub fn version(&self) -> Option<String> {
-        let output = self.command().arg("--version").stdout(Stdio::piped()).output().ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        output.status.success().then_some(text)
+        child::answer(self.command().arg("--version"), PLAYER_LIMIT)
     }
 
     /// Hands the API key to Soloist, which stores it. It never appears on a command line.
@@ -95,9 +96,10 @@ impl Paths {
             .stdin(Stdio::piped())
             .spawn()?;
         if let Some(mut input) = child.stdin.take() {
-            io::Write::write_all(&mut input, key.as_bytes())?;
+            // If it has ended already, how it ended says more than this error.
+            let _ = io::Write::write_all(&mut input, key.as_bytes());
         }
-        Ok(child.wait()?.success())
+        Ok(child::wait(&mut child, PLAYER_LIMIT)?.success())
     }
 }
 

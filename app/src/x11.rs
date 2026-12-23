@@ -239,7 +239,7 @@ impl Events {
                 BUTTON_RELEASE if event[1] == 1 => return Ok(Event::Release(at(24), at(26))),
                 EXPOSE if short(&event, 16) == 0 => return Ok(Event::Redraw),
                 VISIBILITY => return Ok(Event::Visible(event[8] != 2)),
-                CONFIGURE => return Ok(Event::Resize(at(20), at(22))),
+                CONFIGURE => return Ok(Event::Resize(at(20).max(1), at(22).max(1))),
                 CLIENT_MESSAGE if long(&event, 12) == self.delete => return Ok(Event::Close),
                 _ => {}
             }

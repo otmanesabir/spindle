@@ -10,6 +10,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +34,19 @@ const IDLE: Duration = Duration::from_secs(20);
 /// A sink that dies this many times without lasting in between is treated as missing headphones.
 const MAX_FAILURES: u32 = 3;
 const LASTING: Duration = Duration::from_secs(1);
+
+/// When Spotify's player last sent sound, in seconds after `started`.
+static HEARD: AtomicU32 = AtomicU32::new(0);
+
+fn started() -> Instant {
+    static STARTED: OnceLock<Instant> = OnceLock::new();
+    *STARTED.get_or_init(Instant::now)
+}
+
+/// When there was last any sound to play. It can say that it plays and send none.
+pub fn heard() -> Instant {
+    started() + Duration::from_secs(HEARD.load(Relaxed).into())
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Sound {
@@ -163,7 +178,12 @@ pub fn listen(path: &Path, output: Output, events: Sender<Sound>) -> io::Result<
     let listener = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     thread::Builder::new().name("audio".into()).spawn(move || {
-        for link in listener.incoming().flatten() {
+        for link in listener.incoming() {
+            let Ok(link) = link else {
+                // Usually too many open files, which does not get better by asking again at once.
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             let (output, events) = (output.clone(), events.clone());
             let _ = thread::Builder::new()
                 .name("audio-stream".into())
@@ -193,7 +213,7 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
     let mut bound: Option<Way> = None;
     let mut body = Vec::new();
     loop {
-        // While paused with the sink open, wake up in time to close it.
+        // Without sound, wake up in time to close the sink.
         let wait = match (&sink, quiet_since) {
             (Some(_), Some(since)) => Some(IDLE.saturating_sub(since.elapsed()).max(TICK)),
             _ => None,
@@ -227,7 +247,8 @@ fn serve(mut link: &UnixStream, output: &Output, events: &Sender<Sound>) -> io::
                 reply(link, LATENCY, SINK_BUFFER.as_micros() as u32 + queued as u32)?;
             }
             PCM => {
-                quiet_since = None;
+                HEARD.store(started().elapsed().as_secs() as u32, Relaxed);
+                quiet_since = Some(Instant::now());
                 let bound = *bound.get_or_insert_with(way);
                 if sink.as_ref().is_some_and(|sink| sink.way != bound) {
                     sink = None;
