@@ -127,10 +127,10 @@ def sound():
         frames = b"".join(
             struct.pack("<hh", value, value)
             for value in (
-                int(9000 * math.sin(2 * math.pi * 440 * (phase + i) / 44100)) for i in range(1024)
+                int(9000 * math.sin(2 * math.pi * 440 * (phase + i) / 44100)) for i in range(2048)
             )
         )
-        phase += 1024
+        phase += 2048
         link.sendall(message(2, frames))
         replies.read(8)
 

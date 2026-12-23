@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import random
+import re
 import shutil
 import signal
 import struct
@@ -426,6 +427,47 @@ def sound_system_fails(kindle):
     wait(lambda: kindle.sound() > before + 50_000, "sound again")
 
 
+def work(pid):
+    """Processor time in milliseconds, wake-ups, and bytes written to storage so far."""
+    process = pathlib.Path(f"/proc/{pid}")
+    times = (process / "stat").read_text().rsplit(")", 1)[1].split()[11:13]
+    threads = [(thread / "status").read_text() for thread in (process / "task").iterdir()]
+    wakes = sum(int(re.search(r"\nvoluntary_ctxt_switches:\s+(\d+)", text)[1]) for text in threads)
+    written = int(re.search(r"\nwrite_bytes: (\d+)", (process / "io").read_text())[1])
+    return sum(map(int, times)) * 1000 / os.sysconf("SC_CLK_TCK"), wakes, written
+
+
+def spends(kindle, doing, cpu, wakes, calls=0, seconds=5):
+    """Fails if Spindle works harder than the given amounts a second, or starts more programs."""
+    before, asked = work(kindle.process.pid), len(kindle.lines("calls"))
+    time.sleep(seconds)
+    after, asked = work(kindle.process.pid), len(kindle.lines("calls")) - asked
+    used = [(b - a) / seconds for a, b in zip(before, after)]
+    note = f"{doing}: {used[0]:.1f} ms and {used[1]:.1f} wake-ups a second, {used[2]:.0f} bytes " \
+        f"written a second, {asked} programs started"
+    print(f"      {note}", flush=True)
+    assert used[0] <= cpu and used[1] <= wakes and used[2] == 0 and asked <= calls, note
+
+
+def reading_costs_little(kindle):
+    """The battery cannot be measured here, but what drains it can."""
+    playing(kindle)
+    spends(kindle, "playing", cpu=20, wakes=60)
+    book = subprocess.Popen(["xlogo", "-geometry", "1236x1648+0+0"], env=kindle.environment)
+    wait(lambda: 200 < kindle.picture(600, 20, 1, 1)[0], "the book")
+    time.sleep(1)
+    page, sound = kindle.picture(), kindle.sound()
+    spends(kindle, "playing behind a book", cpu=20, wakes=60)
+    assert kindle.sound() > sound and kindle.picture() == page, "the book was disturbed"
+    kindle.output(0)
+    gst = lambda: subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/gst"], capture_output=True).stdout
+    wait(lambda: not gst(), "the Kindle's sound program to end", 25)
+    spends(kindle, "paused behind a book", cpu=1, wakes=1)
+    assert kindle.picture() == page, "the book was disturbed"
+    book.terminate()
+    book.wait()
+
+
 def sleep_is_put_off_only_for_music(kindle):
     playing(kindle)
     asked = lambda: sum("deferSuspend" in call for call in kindle.lines("calls"))
@@ -695,8 +737,9 @@ FRESH = {first_start}
 SCENARIOS = [
     value for name, value in list(globals().items())
     if callable(value) and getattr(value, "__code__", None)
-    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent")
+    and value.__code__.co_varnames[:1] == ("kindle",) and name not in ("playing", "silent", "spends")
 ]
+ALONE = [a_tap_is_answered_quickly, reading_costs_little]
 
 
 def check(scenario):
@@ -719,8 +762,8 @@ def check(scenario):
 
 def main():
     chosen = [s for s in SCENARIOS if not sys.argv[2:] or s.__name__ in sys.argv[2:]]
-    # Reaction time is measured alone, so the other scenarios cannot slow it down.
-    alone = [scenario for scenario in chosen if scenario is a_tap_is_answered_quickly]
+    # Speed and effort are measured alone, so the other scenarios cannot change them.
+    alone = [scenario for scenario in chosen if scenario in ALONE]
     with concurrent.futures.ThreadPoolExecutor(min(12, os.cpu_count())) as pool:
         results = list(pool.map(check, [s for s in chosen if s not in alone]))
     results += map(check, alone)
