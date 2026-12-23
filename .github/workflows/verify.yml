@@ -14,7 +14,9 @@ jobs:
       matrix:
         part: [lint unit, models, bridge bridge-arm, kindle, kindle-arm, installer]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends gcc-arm-linux-gnueabihf \
@@ -24,8 +26,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - run: |
-          cargo install --quiet --locked cargo-audit cargo-deny
+          cargo install --quiet --locked cargo-audit@0.23.0 cargo-deny@0.22.3
           cargo audit
           cargo deny check
