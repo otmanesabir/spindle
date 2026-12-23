@@ -72,5 +72,5 @@ ifdef KINDLE_ROOT
 endif
 
 # Plants bugs one at a time and checks that a test notices each.
-planted:
+planted: bridge
 	python3 tests/planted.py

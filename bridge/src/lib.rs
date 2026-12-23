@@ -23,7 +23,11 @@ use sync::LoopLock;
 
 /// Sound handed to Spindle but not yet taken by the audio system. Small, so pausing is quick.
 const IN_FLIGHT_FRAMES: usize = 4096;
-const CHUNK_FRAMES: usize = 1024;
+/// Every chunk wakes both programs once, about 21 times a second.
+const CHUNK_FRAMES: usize = 2048;
+const MIN_BUFFER_FRAMES: usize = 1024;
+/// As much as PulseAudio keeps for a caller that writes more than it was asked for.
+const MAX_WAITING: usize = 4 << 20;
 const DEFAULT_BUFFER: Duration = Duration::from_millis(500);
 const DRIVER: &[u8] = b"spindle\0";
 
@@ -34,7 +38,13 @@ type ContextEvent = extern "C" fn(*const Context, c_int, u32, *mut c_void);
 type SinkInputCallback = extern "C" fn(*const Context, *const SinkInputInfo, c_int, *mut c_void);
 type StreamNotify = extern "C" fn(*const Stream, *mut c_void);
 type StreamSuccess = extern "C" fn(*const Stream, c_int, *mut c_void);
-type Event = Box<dyn FnOnce() + Send>;
+
+struct Event {
+    /// The context's address, and the stream if the event is about one.
+    owner: (usize, Option<u32>),
+    operation: Option<Arc<Operation>>,
+    work: Box<dyn FnOnce() + Send>,
+}
 
 pub struct MainLoop {
     lock: LoopLock,
@@ -45,46 +55,50 @@ pub struct MainLoop {
 }
 
 impl MainLoop {
-    fn post(&self, event: impl FnOnce() + Send + 'static) {
-        self.events.lock().unwrap().push_back(Box::new(event));
+    fn post(&self, event: Event) {
+        self.events.lock().unwrap().push_back(event);
         self.wake.notify_one();
     }
 
+    /// Forgets everything that was still to happen to a context, or to one of its streams.
+    fn cancel(&self, context: usize, stream: Option<u32>) {
+        let mut events = self.events.lock().unwrap();
+        let (cancelled, kept): (VecDeque<_>, _) =
+            std::mem::take(&mut *events).into_iter().partition(|event| {
+                event.owner.0 == context && (stream.is_none() || event.owner.1 == stream)
+            });
+        *events = kept;
+        drop(events);
+        for operation in cancelled.iter().filter_map(|event| event.operation.as_ref()) {
+            operation.0.store(OPERATION_CANCELLED, SeqCst);
+        }
+    }
+
     fn run(&self) {
-        loop {
-            let event = {
-                let mut events = self.events.lock().unwrap();
-                loop {
-                    if self.stopping.load(SeqCst) {
-                        return;
-                    }
-                    if let Some(event) = events.pop_front() {
-                        break event;
-                    }
-                    events = self.wake.wait(events).unwrap();
-                }
-            };
+        while self.wait_for_event() {
             self.lock.lock();
-            event();
+            // Only taken with the lock held, so whoever holds it can still cancel.
+            let event = self.events.lock().unwrap().pop_front();
+            if let Some(event) = event {
+                (event.work)();
+                if let Some(operation) = event.operation {
+                    operation.0.store(OPERATION_DONE, SeqCst);
+                }
+            }
             self.lock.unlock();
         }
+    }
+
+    fn wait_for_event(&self) -> bool {
+        let mut events = self.events.lock().unwrap();
+        while events.is_empty() && !self.stopping.load(SeqCst) {
+            events = self.wake.wait(events).unwrap();
+        }
+        !self.stopping.load(SeqCst)
     }
 }
 
 pub struct Operation(AtomicI32);
-
-impl Operation {
-    /// Runs `work` on the main loop and marks the returned operation done afterwards.
-    fn start(main: &MainLoop, work: impl FnOnce() + Send + 'static) -> *const Operation {
-        let operation = Arc::new(Operation(AtomicI32::new(OPERATION_RUNNING)));
-        let handle = operation.clone();
-        main.post(move || {
-            work();
-            operation.0.store(OPERATION_DONE, SeqCst);
-        });
-        Arc::into_raw(handle)
-    }
-}
 
 pub struct Context {
     main: Arc<MainLoop>,
@@ -97,12 +111,56 @@ pub struct Context {
 }
 
 impl Context {
+    fn is_ready(&self) -> bool {
+        self.state.load(SeqCst) == CONTEXT_READY
+    }
+
+    fn refuse(&self, error: c_int) -> c_int {
+        self.error.store(error, SeqCst);
+        -error
+    }
+
+    fn post(
+        self: &Arc<Self>,
+        stream: Option<u32>,
+        operation: Option<Arc<Operation>>,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        let owner = (Arc::as_ptr(self) as usize, stream);
+        self.main.post(Event { owner, operation, work: Box::new(work) });
+    }
+
+    /// Runs `work` on the main loop and marks the returned operation done afterwards.
+    fn operation(
+        self: &Arc<Self>,
+        stream: Option<u32>,
+        work: impl FnOnce() + Send + 'static,
+    ) -> *const Operation {
+        let operation = Arc::new(Operation(AtomicI32::new(OPERATION_RUNNING)));
+        self.post(stream, Some(operation.clone()), work);
+        Arc::into_raw(operation)
+    }
+
     fn set_state(self: &Arc<Self>, state: c_int) {
         self.state.store(state, SeqCst);
         let callback = *self.on_state.lock().unwrap();
         if let Some((notify, data)) = callback {
             notify(Arc::as_ptr(self), data as *mut c_void);
         }
+        if state == CONTEXT_FAILED || state == CONTEXT_TERMINATED {
+            self.unlink();
+        }
+    }
+
+    /// Ends the streams and everything pending. No callback runs after this.
+    fn unlink(self: &Arc<Self>) {
+        let streams = std::mem::take(&mut *self.streams.lock().unwrap());
+        for stream in streams.iter().filter_map(Weak::upgrade) {
+            stream.set_state(STREAM_TERMINATED);
+        }
+        self.main.cancel(Arc::as_ptr(self) as usize, None);
+        *self.on_state.lock().unwrap() = None;
+        *self.on_event.lock().unwrap() = None;
     }
 
     fn stream(&self, index: u32) -> Option<Arc<Stream>> {
@@ -115,12 +173,17 @@ struct Sound {
     target: usize,
     written: i64,
     played: i64,
+    /// Frames sent but not yet played.
     in_flight: usize,
     corked: bool,
     playing: bool,
     volume: u32,
+    gain: f32,
     sink_latency: u64,
-    closed: bool,
+    /// Present from when the stream is ready until it ends.
+    link: Option<Arc<Link>>,
+    input: Vec<u8>,
+    message: Vec<u8>,
 }
 
 pub struct Stream {
@@ -130,8 +193,7 @@ pub struct Stream {
     frame: usize,
     state: AtomicI32,
     sound: Mutex<Sound>,
-    changed: Condvar,
-    link: Mutex<Option<Arc<Link>>>,
+    receiver: Mutex<Option<JoinHandle<()>>>,
     timing: Mutex<Box<TimingInfo>>,
     on_state: Callback<StreamNotify>,
     on_started: Callback<StreamNotify>,
@@ -146,6 +208,18 @@ impl Stream {
     fn set_state(self: &Arc<Self>, state: c_int) {
         self.state.store(state, SeqCst);
         self.notify(&self.on_state);
+        if state == STREAM_FAILED || state == STREAM_TERMINATED {
+            self.unlink();
+        }
+    }
+
+    /// No callback runs after this.
+    fn unlink(&self) {
+        self.close();
+        for callback in [&self.on_state, &self.on_started, &self.on_underflow] {
+            *callback.lock().unwrap() = None;
+        }
+        self.context.streams.lock().unwrap().retain(|stream| !ptr::eq(stream.as_ptr(), self));
     }
 
     fn notify(self: &Arc<Self>, callback: &Callback<StreamNotify>) {
@@ -157,110 +231,104 @@ impl Stream {
 
     fn post(self: &Arc<Self>, event: impl FnOnce(&Arc<Stream>) + Send + 'static) {
         let stream = self.clone();
-        self.context.main.post(move || event(&stream));
-    }
-
-    fn control(&self, kind: u32) {
-        if let Some(link) = &*self.link.lock().unwrap() {
-            let _ = link.send(kind, &[]);
-        }
-    }
-
-    fn close(&self) {
-        self.sound().closed = true;
-        self.changed.notify_all();
-        if let Some(link) = self.link.lock().unwrap().take() {
-            link.close();
-        }
+        self.context.post(Some(self.index), None, move || event(&stream));
     }
 
     fn open(self: &Arc<Self>) -> std::io::Result<()> {
         let link = Arc::new(Link::connect()?);
-        let mut format = self.spec.rate.to_le_bytes().to_vec();
+        let mut format = link::header(link::FORMAT, 8).to_vec();
+        format.extend_from_slice(&self.spec.rate.to_le_bytes());
         format.extend_from_slice(&u32::from(self.spec.channels).to_le_bytes());
-        link.send(link::FORMAT, &format)?;
-        *self.link.lock().unwrap() = Some(link.clone());
+        link.send(&format)?;
 
-        let (sender, receiver) = (self.clone(), self.clone());
-        let replies = link.clone();
-        thread::Builder::new().name("spindle-send".into()).spawn(move || sender.send(&link))?;
-        thread::Builder::new()
-            .name("spindle-acks".into())
-            .spawn(move || receiver.receive(&replies))?;
+        let (stream, replies) = (self.clone(), link.clone());
+        let mut sound = self.sound();
+        let receiver = thread::Builder::new()
+            .name("spindle-sound".into())
+            .spawn(move || stream.receive(&replies))?;
+        *self.receiver.lock().unwrap() = Some(receiver);
+        sound.gain = pcm::gain(sound.volume);
+        sound.link = Some(link);
         Ok(())
     }
 
-    fn send(self: Arc<Self>, link: &Link) {
-        let output_frame = 2 * usize::from(self.spec.channels);
-        let mut input = Vec::new();
-        let mut output = Vec::new();
-        let mut gain = pcm::gain(self.sound().volume);
-        loop {
-            let target;
-            {
-                let mut sound = self.sound();
-                loop {
-                    if sound.closed {
-                        return;
-                    }
-                    let room = sound.in_flight < IN_FLIGHT_FRAMES * output_frame;
-                    if !sound.corked && room && sound.waiting.len() >= self.frame {
-                        break;
-                    }
-                    sound = self.changed.wait(sound).unwrap();
-                }
-                let frames = (sound.waiting.len() / self.frame).min(CHUNK_FRAMES);
-                input.clear();
-                input.extend(sound.waiting.drain(..frames * self.frame));
-                sound.in_flight += frames * output_frame;
-                target = pcm::gain(sound.volume);
-                if !sound.playing {
-                    sound.playing = true;
-                    self.post(|stream| stream.notify(&stream.on_started));
-                }
+    /// Stops the sound and forgets what was still to happen. Nothing is posted without a link.
+    fn close(&self) {
+        let link = self.sound().link.take();
+        if let Some(link) = link {
+            link.close();
+        }
+        let receiver = self.receiver.lock().unwrap().take();
+        if let Some(receiver) = receiver {
+            let _ = receiver.join();
+        }
+        self.context.main.cancel(Arc::as_ptr(&self.context) as usize, Some(self.index));
+    }
+
+    fn fail(self: &Arc<Self>, sound: &mut Sound) {
+        if let Some(link) = sound.link.take() {
+            link.close();
+            self.post(|stream| stream.set_state(STREAM_FAILED));
+        }
+    }
+
+    /// Sends as much as Spindle may hold. The sound stays locked until it is sent, so none can
+    /// follow a pause or a flush.
+    fn send(self: &Arc<Self>, sound: &mut Sound) {
+        let Some(link) = sound.link.clone() else { return };
+        while !sound.corked {
+            let frames = (sound.waiting.len() / self.frame).min(CHUNK_FRAMES);
+            if frames == 0 || sound.in_flight + frames > IN_FLIGHT_FRAMES {
+                break;
             }
-            output.clear();
-            pcm::convert(self.spec.format, &input, gain, target, &mut output);
-            gain = target;
-            if link.send(link::PCM, &output).is_err() {
-                self.fail();
+            sound.input.clear();
+            sound.input.extend(sound.waiting.drain(..frames * self.frame));
+            let size = frames * 2 * usize::from(self.spec.channels);
+            sound.message.clear();
+            sound.message.extend_from_slice(&link::header(link::PCM, size));
+            let gain = pcm::gain(sound.volume);
+            pcm::convert(self.spec.format, &sound.input, sound.gain, gain, &mut sound.message);
+            sound.gain = gain;
+            sound.in_flight += frames;
+            if !sound.playing {
+                sound.playing = true;
+                self.post(|stream| stream.notify(&stream.on_started));
+            }
+            if link.send(&sound.message).is_err() {
+                self.fail(sound);
                 return;
             }
+        }
+        let empty = sound.in_flight == 0 && sound.waiting.is_empty();
+        if empty && sound.playing && !sound.corked {
+            sound.playing = false;
+            self.post(|stream| stream.notify(&stream.on_underflow));
+        }
+    }
+
+    fn control(self: &Arc<Self>, sound: &mut Sound, kind: u32) {
+        let sent = sound.link.as_ref().map(|link| link.send(&link::header(kind, 0)));
+        if let Some(Err(_)) = sent {
+            self.fail(sound);
         }
     }
 
     fn receive(self: Arc<Self>, link: &Link) {
-        let output_frame = 2 * usize::from(self.spec.channels);
         while let Ok((kind, value)) = link.receive() {
             let mut sound = self.sound();
             match kind {
                 link::PLAYED => {
-                    let bytes = (value as usize).min(sound.in_flight);
-                    sound.in_flight -= bytes;
-                    sound.played += (bytes / output_frame * self.frame) as i64;
-                    let empty = sound.in_flight == 0 && sound.waiting.len() < self.frame;
-                    if empty && sound.playing && !sound.corked {
-                        sound.playing = false;
-                        self.post(|stream| stream.notify(&stream.on_underflow));
-                    }
+                    let frames = value as usize / (2 * usize::from(self.spec.channels));
+                    let frames = frames.min(sound.in_flight);
+                    sound.in_flight -= frames;
+                    sound.played += (frames * self.frame) as i64;
+                    self.send(&mut sound);
                 }
                 link::LATENCY => sound.sink_latency = u64::from(value),
                 _ => {}
             }
-            drop(sound);
-            self.changed.notify_all();
         }
-        self.fail();
-    }
-
-    fn fail(self: &Arc<Self>) {
-        let mut sound = self.sound();
-        if std::mem::replace(&mut sound.closed, true) {
-            return;
-        }
-        drop(sound);
-        self.changed.notify_all();
-        self.post(|stream| stream.set_state(STREAM_FAILED));
+        self.fail(&mut self.sound());
     }
 }
 
@@ -333,8 +401,6 @@ pub unsafe extern "C" fn pa_threaded_mainloop_stop(main: *const MainLoop) {
     if let Some(handle) = handle {
         let _ = handle.join();
     }
-    let unsent = std::mem::take(&mut *main.events.lock().unwrap());
-    drop(unsent);
 }
 
 #[unsafe(no_mangle)]
@@ -381,7 +447,7 @@ pub unsafe extern "C" fn pa_context_new(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_context_unref(context: *const Context) {
-    drop(unsafe { Arc::from_raw(context) });
+    unsafe { Arc::from_raw(context) }.unlink();
 }
 
 #[unsafe(no_mangle)]
@@ -392,30 +458,26 @@ pub unsafe extern "C" fn pa_context_connect(
     _spawn: *const c_void,
 ) -> c_int {
     let context = unsafe { shared(context) };
-    if std::env::var_os(link::SOCKET_VAR).is_none() {
-        context.error.store(ERR_CONNECTION_REFUSED, SeqCst);
-        context.state.store(CONTEXT_FAILED, SeqCst);
-        return -ERR_CONNECTION_REFUSED;
+    if context.state.load(SeqCst) != 0 {
+        return context.refuse(ERR_BAD_STATE);
     }
-    context.state.store(1, SeqCst);
+    if std::env::var_os(link::SOCKET_VAR).is_none() {
+        let result = context.refuse(ERR_CONNECTION_REFUSED);
+        context.set_state(CONTEXT_FAILED);
+        return result;
+    }
+    context.state.store(CONTEXT_CONNECTING, SeqCst);
     let ready = context.clone();
-    context.main.post(move || {
-        if ready.state.load(SeqCst) == 1 {
-            ready.set_state(CONTEXT_READY);
-        }
-    });
+    context.post(None, None, move || ready.set_state(CONTEXT_READY));
     0
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_context_disconnect(context: *const Context) {
     let context = unsafe { shared(context) };
-    let streams = std::mem::take(&mut *context.streams.lock().unwrap());
-    for stream in streams.iter().filter_map(Weak::upgrade) {
-        stream.close();
-        stream.state.store(STREAM_TERMINATED, SeqCst);
+    if matches!(context.state.load(SeqCst), CONTEXT_CONNECTING | CONTEXT_READY) {
+        context.set_state(CONTEXT_TERMINATED);
     }
-    context.set_state(CONTEXT_TERMINATED);
 }
 
 #[unsafe(no_mangle)]
@@ -452,8 +514,11 @@ fn context_success(
     callback: Option<ContextSuccess>,
     data: usize,
 ) -> *const Operation {
-    let main = context.main.clone();
-    Operation::start(&main, move || {
+    if !context.is_ready() {
+        context.refuse(ERR_BAD_STATE);
+        return ptr::null();
+    }
+    context.clone().operation(None, move || {
         if let Some(callback) = callback {
             callback(Arc::as_ptr(&context), c_int::from(success), data as *mut c_void);
         }
@@ -483,12 +548,12 @@ pub unsafe extern "C" fn pa_context_set_sink_input_volume(
     let stream = context.stream(index);
     if let Some(stream) = &stream {
         stream.sound().volume = volume;
-        let context = context.clone();
-        context.main.clone().post(move || {
-            let callback = *context.on_event.lock().unwrap();
+        let changed = context.clone();
+        context.post(None, None, move || {
+            let callback = *changed.on_event.lock().unwrap();
             if let Some((notify, data)) = callback {
                 let data = data as *mut c_void;
-                notify(Arc::as_ptr(&context), EVENT_SINK_INPUT_CHANGE, index, data);
+                notify(Arc::as_ptr(&changed), EVENT_SINK_INPUT_CHANGE, index, data);
             }
         });
     }
@@ -504,8 +569,11 @@ pub unsafe extern "C" fn pa_context_get_sink_input_info(
 ) -> *const Operation {
     let context = unsafe { shared(context) };
     let data = data as usize;
-    let main = context.main.clone();
-    Operation::start(&main, move || {
+    if !context.is_ready() {
+        context.refuse(ERR_BAD_STATE);
+        return ptr::null();
+    }
+    context.clone().operation(None, move || {
         let Some(callback) = callback else { return };
         let target = Arc::as_ptr(&context);
         let data = data as *mut c_void;
@@ -557,7 +625,7 @@ pub unsafe extern "C" fn pa_stream_new(
     let spec = unsafe { *spec };
     let size = pcm::sample_size(spec.format);
     let (Some(size), 1..=2, 1..=192_000) = (size, spec.channels, spec.rate) else {
-        context.error.store(ERR_INVALID, SeqCst);
+        context.refuse(ERR_INVALID);
         return ptr::null();
     };
     let stream = Arc::new(Stream {
@@ -575,19 +643,19 @@ pub unsafe extern "C" fn pa_stream_new(
             corked: false,
             playing: false,
             volume: VOLUME_NORM,
+            gain: 1.0,
             sink_latency: 0,
-            closed: false,
+            link: None,
+            input: Vec::new(),
+            message: Vec::new(),
         }),
-        changed: Condvar::new(),
-        link: Mutex::default(),
+        receiver: Mutex::default(),
         timing: Mutex::default(),
         on_state: Mutex::default(),
         on_started: Mutex::default(),
         on_underflow: Mutex::default(),
     });
-    let mut streams = context.streams.lock().unwrap();
-    streams.retain(|stream| stream.strong_count() > 0);
-    streams.push(Arc::downgrade(&stream));
+    context.streams.lock().unwrap().push(Arc::downgrade(&stream));
     Arc::into_raw(stream)
 }
 
@@ -604,7 +672,7 @@ pub unsafe extern "C" fn pa_stream_new_with_proplist(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_stream_unref(stream: *const Stream) {
-    drop(unsafe { Arc::from_raw(stream) });
+    unsafe { Arc::from_raw(stream) }.unlink();
 }
 
 #[unsafe(no_mangle)]
@@ -617,8 +685,8 @@ pub unsafe extern "C" fn pa_stream_connect_playback(
     _sync: *const Stream,
 ) -> c_int {
     let stream = unsafe { shared(stream) };
-    if stream.state.load(SeqCst) != 0 {
-        return -ERR_BAD_STATE;
+    if stream.state.load(SeqCst) != 0 || !stream.context.is_ready() {
+        return stream.context.refuse(ERR_BAD_STATE);
     }
     {
         let mut sound = stream.sound();
@@ -626,7 +694,7 @@ pub unsafe extern "C" fn pa_stream_connect_playback(
         let default = stream.spec.rate as usize * DEFAULT_BUFFER.as_millis() as usize / 1000;
         sound.target = match requested {
             INVALID | 0 => default * stream.frame,
-            bytes => (bytes as usize).max(CHUNK_FRAMES * stream.frame),
+            bytes => (bytes as usize).clamp(MIN_BUFFER_FRAMES * stream.frame, MAX_WAITING),
         };
         sound.corked = flags & STREAM_START_CORKED != 0;
         if let Some(volume) = unsafe { volume.as_ref() } {
@@ -634,16 +702,11 @@ pub unsafe extern "C" fn pa_stream_connect_playback(
         }
     }
     stream.state.store(STREAM_CREATING, SeqCst);
-    stream.post(|stream| {
-        if stream.state.load(SeqCst) != STREAM_CREATING {
-            return;
-        }
-        match stream.open() {
-            Ok(()) => stream.set_state(STREAM_READY),
-            Err(_) => {
-                stream.context.error.store(ERR_CONNECTION_REFUSED, SeqCst);
-                stream.set_state(STREAM_FAILED);
-            }
+    stream.post(|stream| match stream.open() {
+        Ok(()) => stream.set_state(STREAM_READY),
+        Err(_) => {
+            stream.context.refuse(ERR_CONNECTION_REFUSED);
+            stream.set_state(STREAM_FAILED);
         }
     });
     0
@@ -652,9 +715,11 @@ pub unsafe extern "C" fn pa_stream_connect_playback(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_stream_disconnect(stream: *const Stream) -> c_int {
     let stream = unsafe { shared(stream) };
+    if stream.state.load(SeqCst) != STREAM_CREATING && stream.sound().link.is_none() {
+        return stream.context.refuse(ERR_BAD_STATE);
+    }
     stream.close();
-    stream.state.store(STREAM_TERMINATED, SeqCst);
-    stream.post(|stream| stream.notify(&stream.on_state));
+    stream.post(|stream| stream.set_state(STREAM_TERMINATED));
     0
 }
 
@@ -676,10 +741,11 @@ pub unsafe extern "C" fn pa_stream_is_corked(stream: *const Stream) -> c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_stream_writable_size(stream: *const Stream) -> usize {
     let stream = unsafe { &*stream };
-    if stream.state.load(SeqCst) != STREAM_READY {
+    let sound = stream.sound();
+    if sound.link.is_none() {
+        stream.context.refuse(ERR_BAD_STATE);
         return usize::MAX;
     }
-    let sound = stream.sound();
     let room = sound.target.saturating_sub((sound.written - sound.played).max(0) as usize);
     room - room % stream.frame
 }
@@ -693,33 +759,44 @@ pub unsafe extern "C" fn pa_stream_write(
     offset: i64,
     seek: c_int,
 ) -> c_int {
-    let stream = unsafe { &*stream };
-    let usable = stream.state.load(SeqCst) == STREAM_READY
-        && length.is_multiple_of(stream.frame)
-        && offset == 0
-        && seek == 0;
-    if usable && length > 0 {
-        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
-        let mut sound = stream.sound();
-        sound.waiting.extend(bytes);
-        sound.written += length as i64;
-        drop(sound);
-        stream.changed.notify_all();
+    let stream = unsafe { shared(stream) };
+    let mut sound = stream.sound();
+    if sound.link.is_none() {
+        return stream.context.refuse(ERR_BAD_STATE);
     }
+    if !length.is_multiple_of(stream.frame) || offset != 0 || seek != 0 {
+        return stream.context.refuse(ERR_INVALID);
+    }
+    let kept = length.min(MAX_WAITING - sound.waiting.len());
+    if kept > 0 {
+        sound.waiting.extend(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), kept) });
+        sound.written += kept as i64;
+        stream.send(&mut sound);
+    }
+    drop(sound);
     if let Some(free) = free {
         free(data.cast_mut());
     }
-    if usable { 0 } else { -ERR_INVALID }
+    0
 }
 
-fn stream_success(
+/// Runs `change` at once and reports back from the main loop, as if a sound server had answered.
+fn stream_operation(
     stream: Arc<Stream>,
+    change: impl FnOnce(&mut Sound),
     callback: Option<StreamSuccess>,
     data: *mut c_void,
 ) -> *const Operation {
-    let main = stream.context.main.clone();
+    let mut sound = stream.sound();
+    if sound.link.is_none() {
+        stream.context.refuse(ERR_BAD_STATE);
+        return ptr::null();
+    }
+    change(&mut sound);
+    drop(sound);
     let data = data as usize;
-    Operation::start(&main, move || {
+    let context = stream.context.clone();
+    context.operation(Some(stream.index), move || {
         if let Some(callback) = callback {
             callback(Arc::as_ptr(&stream), 1, data as *mut c_void);
         }
@@ -734,10 +811,12 @@ pub unsafe extern "C" fn pa_stream_cork(
     data: *mut c_void,
 ) -> *const Operation {
     let stream = unsafe { shared(stream) };
-    stream.sound().corked = corked != 0;
-    stream.control(if corked != 0 { link::CORK } else { link::UNCORK });
-    stream.changed.notify_all();
-    stream_success(stream, callback, data)
+    let change = |sound: &mut Sound| {
+        sound.corked = corked != 0;
+        stream.control(sound, if corked != 0 { link::CORK } else { link::UNCORK });
+        stream.send(sound);
+    };
+    stream_operation(stream.clone(), change, callback, data)
 }
 
 #[unsafe(no_mangle)]
@@ -747,14 +826,13 @@ pub unsafe extern "C" fn pa_stream_flush(
     data: *mut c_void,
 ) -> *const Operation {
     let stream = unsafe { shared(stream) };
-    {
-        let mut sound = stream.sound();
+    let change = |sound: &mut Sound| {
         sound.written -= sound.waiting.len() as i64;
         sound.waiting.clear();
         sound.playing = false;
-    }
-    stream.control(link::FLUSH);
-    stream_success(stream, callback, data)
+        stream.control(sound, link::FLUSH);
+    };
+    stream_operation(stream.clone(), change, callback, data)
 }
 
 #[unsafe(no_mangle)]
@@ -763,7 +841,7 @@ pub unsafe extern "C" fn pa_stream_update_timing_info(
     callback: Option<StreamSuccess>,
     data: *mut c_void,
 ) -> *const Operation {
-    stream_success(unsafe { shared(stream) }, callback, data)
+    stream_operation(unsafe { shared(stream) }, |_| {}, callback, data)
 }
 
 #[unsafe(no_mangle)]
@@ -819,7 +897,9 @@ pub unsafe extern "C" fn pa_operation_get_state(operation: *const Operation) -> 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pa_operation_unref(operation: *const Operation) {
-    drop(unsafe { Arc::from_raw(operation) });
+    if !operation.is_null() {
+        drop(unsafe { Arc::from_raw(operation) });
+    }
 }
 
 /// Properties only describe the program to a sound server, so they are accepted and ignored.

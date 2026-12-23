@@ -9,6 +9,7 @@ pub const INVALID: u32 = u32::MAX;
 pub const SAMPLE_S16LE: c_int = 3;
 pub const SAMPLE_FLOAT32LE: c_int = 5;
 
+pub const CONTEXT_CONNECTING: c_int = 1;
 pub const CONTEXT_READY: c_int = 4;
 pub const CONTEXT_FAILED: c_int = 5;
 pub const CONTEXT_TERMINATED: c_int = 6;
@@ -22,6 +23,7 @@ pub const STREAM_START_CORKED: c_int = 1;
 
 pub const OPERATION_RUNNING: c_int = 0;
 pub const OPERATION_DONE: c_int = 1;
+pub const OPERATION_CANCELLED: c_int = 2;
 
 pub const ERR_INVALID: c_int = 3;
 pub const ERR_CONNECTION_REFUSED: c_int = 6;

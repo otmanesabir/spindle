@@ -1,10 +1,16 @@
+use std::ptr;
 use std::sync::{Condvar, Mutex};
-use std::thread::{self, ThreadId};
 
 struct Held {
-    owner: Option<ThreadId>,
+    owner: Option<usize>,
     depth: usize,
     signals: u64,
+}
+
+/// Tells threads apart. Unlike `thread::current` it allocates nothing in the caller's threads.
+fn me() -> usize {
+    thread_local!(static ME: u8 = const { 0 });
+    ME.with(|me| ptr::from_ref(me).addr())
 }
 
 /// PulseAudio's main loop lock: recursive, and fully released while waiting.
@@ -24,7 +30,7 @@ impl LoopLock {
     }
 
     pub fn lock(&self) {
-        let me = thread::current().id();
+        let me = me();
         let mut held = self.held.lock().unwrap();
         while held.owner.is_some_and(|owner| owner != me) {
             held = self.released.wait(held).unwrap();
@@ -35,7 +41,7 @@ impl LoopLock {
 
     pub fn unlock(&self) {
         let mut held = self.held.lock().unwrap();
-        if held.owner != Some(thread::current().id()) {
+        if held.owner != Some(me()) {
             return;
         }
         held.depth -= 1;
@@ -46,7 +52,7 @@ impl LoopLock {
     }
 
     pub fn wait(&self) {
-        let me = thread::current().id();
+        let me = me();
         let mut held = self.held.lock().unwrap();
         if held.owner != Some(me) {
             return;
@@ -76,6 +82,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
     use std::time::Duration;
 
     #[test]

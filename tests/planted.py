@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+BRIDGE = "bridge/src/lib.rs"
 # file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
     ("app/src/app.rs", "if stopped || (output == Output::Nothing && self.sounding()) {", "if false && stopped {", "unit"),
@@ -43,6 +44,14 @@ BUGS = [
     ("app/src/engine.rs", "        let _ = child.kill();\n        child.wait().ok()?.code()", "        None", "unit"),
     ("app/src/engine.rs", "            if self.stopping.load(SeqCst) {\n                return Ok(());\n            }\n            *child", "            *child", "unit"),
     ("app/src/kindle.rs", "let mut child = end_with_us(&mut command)", "let mut child = command", "killed_spindle_leaves_nothing_behind"),
+    (BRIDGE, "        return stream.context.refuse(ERR_INVALID);\n", "        if let Some(free) = free {\n            free(data.cast_mut());\n        }\n        return stream.context.refuse(ERR_INVALID);\n", "refused_write"),
+    (BRIDGE, "        self.main.cancel(Arc::as_ptr(self) as usize, None);\n", "", "context_ends"),
+    (BRIDGE, "            self.lock.lock();\n            // Only taken with the lock held, so whoever holds it can still cancel.\n            let event = self.events.lock().unwrap().pop_front();\n", "            let event = self.events.lock().unwrap().pop_front();\n            self.lock.lock();\n", "context_ends"),
+    (BRIDGE, "            operation.0.store(OPERATION_CANCELLED, SeqCst);\n", "            let _ = operation;\n", "stream_ends"),
+    (BRIDGE, "unsafe { Arc::from_raw(stream) }.unlink();", "drop(unsafe { Arc::from_raw(stream) });", "unref_ends"),
+    (BRIDGE, "unsafe { Arc::from_raw(context) }.unlink();", "drop(unsafe { Arc::from_raw(context) });", "unref_ends"),
+    (BRIDGE, "        sound.waiting.clear();\n", "", "pauses_and_flushes"),
+    (BRIDGE, "        if empty && sound.playing && !sound.corked {", "        if empty && sound.playing && !sound.corked && sound.waiting.capacity() == 0 {", "runs_out_while_paused"),
 ]
 
 
@@ -83,6 +92,11 @@ def attempt(number, bug, folder):
         if run(["cargo", "test", "-q", "-p", "spindle", "--no-run"]).returncode:
             return f"BROKEN  bug {number} does not compile"
         failed = fails(["cargo", "test", "-q", "-p", "spindle"])
+    elif file == BRIDGE:
+        if run(["cargo", "build", "-q", "--release", "-p", "spindle-bridge"]).returncode:
+            return f"BROKEN  bug {number} does not compile"
+        failed = fails(["python3", "bridge/tests/run.py", str(ROOT / "target/check/client"),
+                        str(copy / "target/release/libpulse.so"), test])
     else:
         if run(build).returncode:
             return f"BROKEN  bug {number} does not compile"

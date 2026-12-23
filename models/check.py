@@ -195,7 +195,7 @@ def judge(jar, name, folder, original, mutant):
     if code != 0:
         broken = re.search(r"(?:Invariant|property|Property|Action property) (\w+)", output)
         reason = broken[1] if broken else "deadlock" if "Deadlock" in output else \
-            "liveness" if "Temporal properties were violated" in output else "invalid"
+            "liveness" if re.search(r"Temporal propert(y|ies) .*violated", output) else "invalid"
         return ("invalid" if reason == "invalid" else "caught"), where, reason
     if idle(output):
         return "caught", where, f"{idle(output)[0]} never happens"
