@@ -8,6 +8,7 @@ Spotify's player needs a newer C library than the Kindle has. The files below ar
 builds, fetched from Debian's permanent archive and checked against fixed checksums.
 """
 
+import base64
 import hashlib
 import pathlib
 import shutil
@@ -83,7 +84,12 @@ def main():
         shutil.copyfile(font, licences / font.name)
     shutil.copyfile(HERE.parent / "LICENSE", licences / "Spindle.txt")
     shutil.copyfile(HERE / "libraries.txt", licences / "Libraries.txt")
-    shutil.copyfile(HERE / "Spindle.sh", output / "documents/Spindle.sh")
+    # The library shows this picture as the cover.
+    icon = base64.b64encode((HERE.parent / "assets/icon-kindle.png").read_bytes()).decode()
+    script = (HERE / "Spindle.sh").read_text()
+    titled = script.replace("# Name: Spindle\n", f"# Name: Spindle\n# Icon: data:image/png;base64,{icon}\n", 1)
+    assert titled != script
+    (output / "documents/Spindle.sh").write_text(titled)
     shutil.copyfile(HERE / "Uninstall Spindle.sh", output / "spindle/Uninstall Spindle.sh")
     # Not in the package folder: the owner writes in it, and everything there has a checksum.
     shutil.copyfile(HERE / "setup.txt", output / "spindle/setup.txt")
