@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Plants bugs, one at a time in a copy of the source, and checks that a test notices each one."""
+"""Plants bugs, one at a time in a copy of the source, and checks that a test notices each one.
+
+usage: planted.py [word...]    only the bugs that contain one of the words
+"""
 
 import concurrent.futures
 import os
@@ -13,9 +16,9 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # file, original, bug, and what should notice: "unit" or the name of a scenario
 BUGS = [
-    ("app/src/app.rs", "if self.sounding() { self.pause(now) } else { Vec::new() }", "Vec::new()", "unit"),
+    ("app/src/app.rs", "if stopped || (output == Output::Nothing && self.sounding()) {", "if false && stopped {", "unit"),
     ("app/src/app.rs", "level <= EMPTY_BATTERY && self.sounding()", "false", "unit"),
-    ("app/src/app.rs", "now.duration_since(at) >= PAUSE_LIMIT", "false", "unit"),
+    ("app/src/app.rs", "now.duration_since(at) >= QUIET_LIMIT", "false", "unit"),
     ("app/src/app.rs", "effects.push(Effect::Pairing(false));", "", "unit"),
     ("app/src/oauth.rs", 'if value("state")? != self.state {', "if false {", "unit"),
     ("app/src/settings.rs", ".mode(0o600)", ".mode(0o644)", "unit"),
@@ -23,12 +26,23 @@ BUGS = [
     ("app/src/http.rs", "size > MAX_BODY - body.len() as u64", "false", "unit"),
     ("app/src/run.rs", "    shared.changes.lock().unwrap().undo(|_| true);\n    let _ = std::fs::remove_file(&shared", "    let _ = std::fs::remove_file(&shared", "closing_puts_everything_back"),
     ("app/src/engine.rs", "starts.len() > MAX_RESTARTS", "false", "crashing_player_is_not_restarted_forever"),
-    ("app/src/engine.rs", "stop_with_parent(&mut command);", "", "killed_spindle_leaves_nothing_behind"),
+    ("app/src/engine.rs", "end_with_us(&mut command);", "", "killed_spindle_leaves_nothing_behind"),
     ("app/src/audio.rs", "Some(sink) if sink.since.elapsed() >= LASTING => failures = 0,", "Some(_) => failures = 0,", "sound_system_fails"),
-    ("app/src/kindle.rs", "is_some_and(|rules| !rules.contains(&wanted))", "is_none_or(|rules| !rules.contains(&wanted))", "killed_spindle_leaves_nothing_behind"),
+    ("app/src/kindle.rs", "is_some_and(|rules| {\n        !rules", "is_none_or(|rules| {\n        !rules", "killed_spindle_leaves_nothing_behind"),
     ("app/src/run.rs", "settings::clear_setup(&file)?;", "", "first_start"),
     ("app/src/control.rs", "            setsid();\n", "", "music_goes_on_while_reading"),
     ("app/src/main.rs", "    restore(folder)\n}\n\nfn main", "    Ok(())\n}\n\nfn main", "music_goes_on_while_reading"),
+    # The same mistakes as in the models, made in the program.
+    ("app/src/app.rs", " || (!self.visible && self.setup == Setup::Done)", "", "unit"),
+    ("app/src/app.rs", "if sounds && !self.active", "if false && !self.active", "unit"),
+    ("app/src/app.rs", "self.playing_there = playback == Playback::Playing;", "", "unit"),
+    ("app/src/spotify.rs", "            self.unsaved = true;\n", "", "unit"),
+    ("app/src/oauth.rs", "let _ = write!(\n            &mut &*stream,", "stream.peek(&mut [0]).ok().filter(|size| *size > 0)?;\n        let _ = write!(\n            &mut &*stream,", "unit"),
+    ("app/src/audio.rs", "STUCK.as_millis() as i32", "-1", "stuck_sound_system"),
+    ("app/src/audio.rs", "timed_out(&error) => {\n                sink = None;", "timed_out(&error) => {", "reading_costs_little"),
+    ("app/src/engine.rs", "        let _ = child.kill();\n        child.wait().ok()?.code()", "        None", "unit"),
+    ("app/src/engine.rs", "            if self.stopping.load(SeqCst) {\n                return Ok(());\n            }\n            *child", "            *child", "unit"),
+    ("app/src/kindle.rs", "let mut child = end_with_us(&mut command)", "let mut child = command", "killed_spindle_leaves_nothing_behind"),
 ]
 
 
@@ -59,7 +73,7 @@ def attempt(number, bug, folder):
         process = subprocess.Popen(command, cwd=copy, env=environment, start_new_session=True,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            return process.wait(40) != 0
+            return process.wait(90) != 0
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait()
@@ -82,7 +96,8 @@ def main():
         seed = {**os.environ, "CARGO_TARGET_DIR": f"{folder}/seed", "RUSTFLAGS": "-Awarnings"}
         for command in (["build"], ["test", "--no-run"]):
             subprocess.run(["cargo", *command, "-q", "-p", "spindle"], cwd=ROOT, env=seed, check=True)
-        jobs = [pool.submit(noticed, i, bug, pathlib.Path(folder)) for i, bug in enumerate(BUGS)]
+        jobs = [pool.submit(noticed, i, bug, pathlib.Path(folder)) for i, bug in enumerate(BUGS)
+                if not sys.argv[1:] or any(word in " ".join(bug) for word in sys.argv[1:])]
         results = [job.result() for job in jobs]
     sys.exit(0 if all(result.startswith("ok") for result in results) else 1)
 

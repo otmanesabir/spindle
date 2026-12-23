@@ -226,6 +226,12 @@ mod tests {
         assert_eq!(sign_in.callback("GET /favicon.ico HTTP/1.1"), None);
         assert!(sign_in.url().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8898%2Fcallback"));
         assert_ne!(random().unwrap(), random().unwrap());
+
+        let mut browser = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
+        write!(browser, "GET /callback?code=c&state={state} HTTP/1.1\r\n\r\n").unwrap();
+        browser.shutdown(std::net::Shutdown::Both).unwrap();
+        let (stream, _) = sign_in.listener.accept().unwrap();
+        assert_eq!(sign_in.answer(&stream), Some(Ok("c".into())), "the browser closed too early");
     }
 
     #[test]

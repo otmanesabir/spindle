@@ -247,6 +247,25 @@ mod tests {
     }
 
     #[test]
+    fn a_new_sign_in_that_could_not_be_saved_is_saved_later() {
+        let path = std::env::temp_dir().join(format!("spindle-unsaved-{}", std::process::id()));
+        let folder = Folder::open(&path).unwrap();
+        let account = Account { client: "client".into(), refresh: Some("old".into()) };
+        let mut spotify = Spotify::new(folder, account);
+        std::fs::remove_dir(&path).unwrap();
+        let tokens = Tokens {
+            access: "access".into(),
+            refresh: Some("new".into()),
+            lifetime: Duration::from_secs(3600),
+        };
+        assert!(spotify.keep(tokens).is_err());
+        let folder = Folder::open(&path).unwrap();
+        assert_eq!(spotify.token().ok().as_deref(), Some("access"));
+        assert_eq!(folder.account().unwrap().refresh.as_deref(), Some("new"));
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+
+    #[test]
     fn reads_old_and_new_playlist_shapes() {
         let new = Json::parse(r#"{"uri":"spotify:playlist:1","name":"A","items":{"total":1}}"#);
         let old = Json::parse(r#"{"uri":"spotify:playlist:2","name":"B","tracks":{"total":9}}"#);

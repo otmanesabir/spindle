@@ -349,6 +349,7 @@ fn read(json: &Json) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::OpenOptionsExt;
 
     const STATE: &str = r#"{"type":"playback_state","status":"playing","is_active":true,"volume":40,
         "item":{"uri":"spotify:track:1","entity_type":"track","decorations":{
@@ -359,6 +360,49 @@ mod tests {
                                         {"url":"https://example.com/l","size":"large"}]}}},
         "position":{"position_ms":9000,"timestamp_ms":1000,"speed":0.0},
         "options":{"shuffle":true,"repeat":"off"}}"#;
+
+    /// An engine whose program is a shell script.
+    fn engine(name: &str, script: &str) -> Engine {
+        let program = std::env::temp_dir().join(format!("spindle-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&program).unwrap();
+        let mut file = std::fs::File::options();
+        let file = file.write(true).create(true).truncate(true).mode(0o700);
+        let mut file = file.open(program.join("soloist")).unwrap();
+        io::Write::write_all(&mut file, format!("#!/bin/sh\n{script}\n").as_bytes()).unwrap();
+        let paths = Paths {
+            data: program.clone(),
+            cache: program.join("cache"),
+            socket: program.join("socket"),
+            program,
+        };
+        Engine {
+            paths,
+            link: Mutex::default(),
+            child: Mutex::default(),
+            stopping: AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn an_engine_that_will_not_stop_is_gone_afterwards() {
+        let engine = engine("stubborn", "trap '' TERM; while :; do sleep 0.1; done");
+        let child = engine.paths.command().spawn().unwrap();
+        let process = PathBuf::from(format!("/proc/{}", child.id()));
+        *engine.child.lock().unwrap() = Some(child);
+        engine.stop();
+        assert!(!process.exists());
+        std::fs::remove_dir_all(&engine.paths.program).unwrap();
+    }
+
+    #[test]
+    fn nothing_starts_once_the_engine_was_stopped() {
+        let engine = engine("late", "echo 0 > \"$(dirname \"$0\")/started\"; sleep 0.3");
+        engine.stop();
+        let (events, _received) = std::sync::mpsc::channel();
+        engine.session(&events).unwrap();
+        assert!(engine.process().is_none());
+        std::fs::remove_dir_all(&engine.paths.program).unwrap();
+    }
 
     #[test]
     fn reads_a_full_state() {
