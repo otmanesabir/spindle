@@ -677,6 +677,7 @@ def turned_off_the_port_is_never_touched(kindle):
         with open(bus, "rb"):
             opened.set()
     threading.Thread(target=notices, daemon=True).start()
+    kindle.requests.clear()
     kindle.start()
     loads_a_song(kindle)
     kindle.tap(PLAY)
