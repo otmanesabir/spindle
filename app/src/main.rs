@@ -14,6 +14,7 @@ mod kindle;
 mod measure;
 mod model;
 mod oauth;
+mod panel;
 mod port;
 mod raster;
 mod report;

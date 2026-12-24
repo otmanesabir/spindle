@@ -180,6 +180,7 @@ pub enum Action {
     Previous,
     Louder,
     Quieter,
+    Volume(u8),
     Shuffle,
     PlayHere,
     Seek(u16),

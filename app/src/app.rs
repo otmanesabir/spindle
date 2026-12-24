@@ -363,8 +363,9 @@ impl App {
             }
             Action::Next => vec![Effect::Next],
             Action::Previous => vec![Effect::Previous],
-            Action::Louder | Action::Quieter => {
+            Action::Louder | Action::Quieter | Action::Volume(_) => {
                 player.volume = match action {
+                    Action::Volume(percent) => percent,
                     Action::Louder => (player.volume + VOLUME_STEP).min(100),
                     _ => player.volume.saturating_sub(VOLUME_STEP),
                 };
@@ -440,12 +441,22 @@ impl App {
         }
     }
 
+    /// Whether there is music and a player to control.
+    fn has_music(&self) -> bool {
+        matches!(self.setup, Setup::Done | Setup::SignIn) && self.model.player.track.is_some()
+    }
+
+    /// Whether the controls belong below the Kindle's panel.
+    pub fn has_row(&self) -> bool {
+        self.has_music() && self.model.player.elsewhere.is_none()
+    }
+
     /// Buttons on the headphones do what the screen would offer, and nothing else.
     fn button(&mut self, button: Button, now: Instant) -> Vec<Effect> {
-        let player = &self.model.player;
-        if !matches!(self.setup, Setup::Done | Setup::SignIn) || player.track.is_none() {
+        if !self.has_music() {
             return Vec::new();
         }
+        let player = &self.model.player;
         let action = match button {
             Button::PlayPause if player.elsewhere.is_some() => Action::PlayHere,
             _ if player.elsewhere.is_some() => return Vec::new(),
@@ -1408,6 +1419,21 @@ mod tests {
         let mut broken = playing(now);
         broken.handle(Event::Engine(E::Broken), now);
         assert_eq!(press(&mut broken, Button::PlayPause), []);
+    }
+
+    #[test]
+    fn the_row_is_only_for_music_here() {
+        let now = Instant::now();
+        assert!(!App::new().has_row(), "nothing to control");
+        let mut app = playing(now);
+        assert!(app.has_row());
+        app.handle(Event::Engine(E::Active(false)), now);
+        assert!(!app.has_row(), "another device plays");
+        for gone in [E::Track(None), E::Broken, E::Unreachable] {
+            let mut app = playing(now);
+            app.handle(Event::Engine(gone), now);
+            assert!(!app.has_row());
+        }
     }
 
     #[test]

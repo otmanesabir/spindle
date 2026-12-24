@@ -9,6 +9,7 @@ use crate::http::{self, Method, Request};
 use crate::kindle::{self, Changes, Watcher};
 use crate::model::{Action, View};
 use crate::oauth::{self, Failure};
+use crate::panel::{self, Panel};
 use crate::port::{self, Ask, Port};
 use crate::report::note;
 use crate::settings::{self, Account, Folder};
@@ -30,6 +31,8 @@ use std::time::{Duration, Instant};
 
 /// The Kindle's window manager reads this: an application window without any toolbar.
 const TITLE: &str = "L:A_N:application_PC:N_ID:com.github.otmanesabir.spindle";
+/// How long to leave the Kindle's windows alone after a failure.
+const WATCH_AGAIN: Duration = Duration::from_secs(60);
 const BATTERY_EVERY: Duration = Duration::from_secs(180);
 /// How often Spindle looks whether Spotify can be reached again.
 const NEXT_TRY: Duration = Duration::from_secs(5);
@@ -42,6 +45,10 @@ enum Message {
     /// From the player that was started as the given one.
     Engine(u32, engine::Event),
     Window(x11::Event),
+    /// The Kindle's own panel has opened, changed or closed.
+    Panel(Option<Panel>),
+    /// From the row that was opened as the given one.
+    Row(u32, x11::Event),
     Control(control::Request),
     Stop,
 }
@@ -171,6 +178,17 @@ pub fn run(places: Places) -> io::Result<()> {
     });
     let headphones = shared.clone();
     thread::Builder::new().name("port".into()).spawn(move || watch_port(&headphones, &asks))?;
+    let panels = events.clone();
+    thread::Builder::new().name("panel".into()).spawn(move || {
+        let tell = |panel| {
+            let _ = panels.send(Message::Panel(panel));
+        };
+        while let Err(error) = panel::watch(tell) {
+            note(&format!("the Kindle's panel is not watched: {error}"));
+            tell(None);
+            thread::sleep(WATCH_AGAIN);
+        }
+    })?;
     let watcher = Watcher::start(&events, Message::Kindle);
 
     let mut runner = Runner {
@@ -178,6 +196,9 @@ pub fn run(places: Places) -> io::Result<()> {
         screen: None,
         artwork: None,
         pressed: None,
+        panel: None,
+        row: None,
+        rows: 0,
         askers: Vec::new(),
         fonts: Fonts::new(),
         device: Worker::start("device")?,
@@ -203,6 +224,8 @@ pub fn run(places: Places) -> io::Result<()> {
         true => runner.work(&received),
         false => Ok(()),
     };
+    // Cleaning up takes a while, and nothing would answer a tap.
+    runner.row = None;
     drop(watcher);
     if let Some(engine) = shared.engine.lock().unwrap().take() {
         engine.stop();
@@ -219,6 +242,16 @@ pub fn run(places: Places) -> io::Result<()> {
     result
 }
 
+/// Spindle's controls below the Kindle's panel. They are a window of their own.
+struct Row {
+    window: Window,
+    panel: Panel,
+    /// The screen forgets what is drawn before it asks for it.
+    asked: bool,
+    screen: Option<Screen>,
+    pressed: Option<(Rect, Action)>,
+}
+
 struct Runner {
     app: App,
     window: Window,
@@ -226,6 +259,10 @@ struct Runner {
     /// The artwork on screen, to notice when a new song needs a clean redraw.
     artwork: Option<usize>,
     pressed: Option<(Rect, Action)>,
+    panel: Option<Panel>,
+    row: Option<Row>,
+    /// Counts the rows opened, so a tap on an earlier one is not taken for one on the new one.
+    rows: u32,
     /// Taps on the Spindle book, which wait for as long as the window is shown.
     askers: Vec<UnixStream>,
     fonts: Fonts,
@@ -256,6 +293,7 @@ impl Runner {
     fn work(&mut self, received: &Receiver<Message>) -> io::Result<()> {
         loop {
             self.draw()?;
+            self.draw_row();
             self.app.heard = Some(audio::heard());
             let wait = self.app.next_tick(Instant::now());
             let first = match wait.map(|wait| received.recv_timeout(wait)) {
@@ -337,6 +375,12 @@ impl Runner {
                 self.app.seen(visible, now);
                 Vec::new()
             }
+            Message::Panel(panel) => {
+                self.panel = panel;
+                Vec::new()
+            }
+            Message::Row(row, event) if row == self.rows => self.touch_row(event, now),
+            Message::Row(..) => Vec::new(),
             Message::Window(x11::Event::Press(x, y)) => {
                 self.press(x, y);
                 Vec::new()
@@ -371,6 +415,90 @@ impl Runner {
             screen.canvas.invert(area);
             let _ = self.window.show(&screen.canvas, area);
         }
+    }
+
+    fn touch_row(&mut self, event: x11::Event, now: Instant) -> Vec<Effect> {
+        let Some(row) = &mut self.row else { return Vec::new() };
+        let invert = |row: &mut Row, area| {
+            if let Some(screen) = &mut row.screen {
+                screen.canvas.invert(area);
+                let _ = row.window.show(&screen.canvas, area);
+            }
+        };
+        let plain = |action: &Action| !matches!(action, Action::Volume(_));
+        match event {
+            x11::Event::Redraw => (row.asked, row.screen) = (true, None),
+            x11::Event::Close => (self.row, self.panel) = (None, None),
+            x11::Event::Press(x, y) => {
+                let hit = row.screen.as_ref().and_then(|screen| screen.hit(x, y - row.window.down));
+                if let Some((area, action)) = hit.map(|hit| (hit.area, hit.action.clone())) {
+                    if plain(&action) {
+                        invert(row, area);
+                    }
+                    row.pressed = Some((area, action));
+                }
+            }
+            x11::Event::Release(x, y) => {
+                if let Some((area, action)) = row.pressed.take() {
+                    if plain(&action) {
+                        invert(row, area);
+                    }
+                    if area.contains(x, y - row.window.down) {
+                        return self.app.act(action, now);
+                    }
+                }
+            }
+            x11::Event::Resize(..) | x11::Event::Visible(_) => {}
+        }
+        Vec::new()
+    }
+
+    /// Music goes on without the row, so nothing here ends Spindle.
+    fn draw_row(&mut self) {
+        let wanted = self.panel.filter(|_| self.app.has_row());
+        if self.row.as_ref().map(|row| row.panel) != wanted {
+            self.row = None;
+            let height = wanted.and_then(|panel| ui::row_height(panel.area.w, panel.room));
+            if let (Some(panel), Some(height)) = (wanted, height) {
+                match self.open_row(panel, height) {
+                    Ok(row) => self.row = Some(row),
+                    Err(error) => {
+                        note(&format!("no controls below the panel: {error}"));
+                        self.panel = None;
+                    }
+                }
+            }
+        }
+        let Some(row) = self.row.as_mut().filter(|row| row.asked && row.pressed.is_none()) else {
+            return;
+        };
+        let (width, height) = (row.window.width, row.window.height - row.window.down);
+        let next = ui::row(&self.app.model, &mut self.fonts, width, height);
+        let areas = match &row.screen {
+            Some(before) => next.canvas.changes(&before.canvas),
+            None => vec![draw::rect(0, 0, width, height)],
+        };
+        for area in areas {
+            let _ = row.window.show(&next.canvas, area);
+        }
+        row.screen = Some(next);
+    }
+
+    fn open_row(&mut self, panel: Panel, height: i32) -> io::Result<Row> {
+        let down = panel.area.h;
+        let area = draw::rect(panel.area.x, panel.area.y, panel.area.w, down + height);
+        let (window, mut input) = x11::open_over(panel::TITLE, area, panel.window, down)?;
+        self.rows += 1;
+        let (row, events) = (self.rows, self.shared.events.clone());
+        thread::Builder::new().name("row".into()).spawn(move || {
+            while let Ok(event) = input.next() {
+                if events.send(Message::Row(row, event)).is_err() {
+                    return;
+                }
+            }
+            let _ = events.send(Message::Row(row, x11::Event::Close));
+        })?;
+        Ok(Row { window, panel, asked: false, screen: None, pressed: None })
     }
 
     fn draw(&mut self) -> io::Result<()> {

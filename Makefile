@@ -5,7 +5,7 @@ export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER := arm-linux-gnueabihf-
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_MUSLEABIHF_LINKER := rust-lld
 export CC_armv7_unknown_linux_musleabihf := arm-linux-gnueabihf-gcc
 
-.PHONY: sizes verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
+.PHONY: windows sizes verify lint unit models bridge bridge-arm kindle kindle-arm package release installer planted soak idle bench
 
 verify: lint unit models bridge bridge-arm kindle sizes kindle-arm installer
 
@@ -86,6 +86,11 @@ ifdef KINDLE_ROOT
 	@ln -sfn $(KINDLE_ROOT)/usr target/check/kindle/usr
 	python3 kindle/test.py target/spindle-kindle target/debug/spindle qemu-arm -cpu cortex-a7 -L target/check/kindle $(KINDLE_ROOT)/bin/busybox sh
 endif
+
+# Needs KINDLE_ROOT, an unpacked firmware, for the Kindle's own window manager.
+windows:
+	cargo build -q -p spindle
+	python3 tests/kindle-windows.py target/debug/spindle $(KINDLE_ROOT)
 
 # An hour of constant use, watching memory, files and threads.
 soak:

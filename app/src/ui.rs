@@ -88,6 +88,29 @@ pub fn draw(model: &Model, fonts: &mut Fonts, width: i32, height: i32, now: Inst
     Screen { canvas: page.canvas, targets: page.targets }
 }
 
+const FULL_ROW: i32 = 268;
+const SHORT_ROW: i32 = 150;
+
+/// The height of the row below the Kindle's panel, if there is room for one.
+pub fn row_height(width: i32, room: i32) -> Option<i32> {
+    let height = |design: i32| (design as f32 * width as f32 / DESIGN_WIDTH).round() as i32;
+    [FULL_ROW, SHORT_ROW].map(height).into_iter().find(|&height| height <= room)
+}
+
+/// The controls below the Kindle's panel, in the style of its own sliders.
+pub fn row(model: &Model, fonts: &mut Fonts, width: i32, height: i32) -> Screen {
+    let mut page = Page {
+        canvas: Canvas::new(width, height),
+        targets: Vec::new(),
+        fonts,
+        scale: width as f32 / DESIGN_WIDTH,
+        width: DESIGN_WIDTH as i32,
+        height: (height as f32 * DESIGN_WIDTH / width as f32) as i32,
+    };
+    page.row(model);
+    Screen { canvas: page.canvas, targets: page.targets }
+}
+
 struct Page<'a> {
     canvas: Canvas,
     targets: Vec<Target>,
@@ -303,32 +326,104 @@ impl Page<'_> {
         );
     }
 
+    fn play_symbol(&mut self, playback: Playback, x: i32, y: i32, shade: u8) {
+        match playback {
+            Playback::Playing => {
+                self.fill(rect(x - 23, y - 27, 15, 54), shade);
+                self.fill(rect(x + 8, y - 27, 15, 54), shade);
+            }
+            Playback::Loading => {
+                for step in -1..=1 {
+                    self.circle(x + step * 26, y, 7, shade);
+                }
+            }
+            _ => self.polygon(&[(x - 19, y - 31), (x + 33, y), (x - 19, y + 31)], shade),
+        }
+    }
+
+    /// Backwards for -1, forwards for 1.
+    fn skip_symbol(&mut self, direction: i32, x: i32, y: i32) {
+        let tip = x + direction * 22;
+        let back = x - direction * 24;
+        self.polygon(&[(back, y - 30), (tip, y), (back, y + 30)], BLACK);
+        self.fill(rect(tip + direction.min(0) * 8, y - 30, 8, 60), BLACK);
+    }
+
+    fn row(&mut self, model: &Model) {
+        const EDGE: i32 = 67;
+        let player = &model.player;
+        let Some(track) = &player.track else { return };
+        let full = self.height > (FULL_ROW + SHORT_ROW) / 2;
+        let y = 74;
+        let gap = 138;
+        let last = self.width - EDGE - 30 - if full { 0 } else { 2 * gap };
+        let songs = last - 2 * gap - 90 - EDGE;
+        self.text(Face::Bold, 40, EDGE, y - 14, songs, BLACK, &track.title);
+        let detail = model.message.as_deref().unwrap_or(&track.artist);
+        self.text(Face::Text, 34, EDGE, y + 30, songs, GREY, detail);
+
+        let button = |x: i32| rect(x - gap / 2, y - 70, gap, 140);
+        self.skip_symbol(-1, last - 2 * gap, y);
+        self.tap(button(last - 2 * gap), Action::Previous);
+        self.play_symbol(player.playback, last - gap, y, BLACK);
+        self.tap(button(last - gap), Action::PlayPause);
+        self.skip_symbol(1, last, y);
+        self.tap(button(last), Action::Next);
+        if full {
+            self.slider(player.volume, EDGE, 208);
+        } else {
+            self.minus(last + gap, y);
+            self.tap(button(last + gap), Action::Quieter);
+            self.plus(last + 2 * gap, y);
+            self.tap(button(last + 2 * gap), Action::Louder);
+        }
+        self.fill(rect(0, self.height - 3, self.width, 3), BLACK);
+    }
+
+    fn minus(&mut self, x: i32, y: i32) {
+        self.fill(rect(x - 18, y - 2, 36, 4), BLACK);
+    }
+
+    fn plus(&mut self, x: i32, y: i32) {
+        self.minus(x, y);
+        self.fill(rect(x - 2, y - 18, 4, 36), BLACK);
+    }
+
+    fn slider(&mut self, percent: u8, edge: i32, y: i32) {
+        const STEPS: i32 = 20;
+        const KNOB: i32 = 32;
+        let label = format!("Volume {percent}%");
+        self.text(Face::Text, 34, edge, y - 46, 400, BLACK, &label);
+        let (from, to) = (edge + 80, self.width - edge - 80);
+        let at = |part: i32, of: i32| from + (to - from) * part / of;
+        let knob = at(percent.min(100).into(), 100);
+        self.fill(rect(from, y - 2, to - from, 4), BLACK);
+        self.fill(rect(from, y - 6, knob - from, 12), BLACK);
+        self.circle(knob, y, KNOB, BLACK);
+        self.circle(knob, y, KNOB - 3, WHITE);
+        self.minus(edge + 18, y);
+        self.plus(self.width - edge - 18, y);
+        let (top, height) = (y - 60, 118);
+        let half = (to - from) / STEPS / 2;
+        for step in 0..=STEPS {
+            let area = rect(at(step, STEPS) - half, top, 2 * half + 1, height);
+            self.tap(area, Action::Volume((step * 100 / STEPS) as u8));
+        }
+        self.tap(rect(0, top, from - half, height), Action::Quieter);
+        self.tap(rect(to + half, top, self.width - to - half, height), Action::Louder);
+    }
+
     fn controls(&mut self, player: &Player, y: i32) {
         let centre = self.width / 2;
         let button = |x: i32, half: i32| rect(x - half, y - 74, 2 * half, 148);
 
         self.circle(centre, y, 72, BLACK);
-        match player.playback {
-            Playback::Playing => {
-                self.fill(rect(centre - 23, y - 27, 15, 54), WHITE);
-                self.fill(rect(centre + 8, y - 27, 15, 54), WHITE);
-            }
-            Playback::Loading => {
-                for step in -1..=1 {
-                    self.circle(centre + step * 26, y, 7, WHITE);
-                }
-            }
-            _ => self
-                .polygon(&[(centre - 19, y - 31), (centre + 33, y), (centre - 19, y + 31)], WHITE),
-        }
+        self.play_symbol(player.playback, centre, y, WHITE);
         self.tap(button(centre, 86), Action::PlayPause);
 
         for (direction, action) in [(-1, Action::Previous), (1, Action::Next)] {
             let x = centre + direction * 212;
-            let tip = x + direction * 22;
-            let back = x - direction * 24;
-            self.polygon(&[(back, y - 30), (tip, y), (back, y + 30)], BLACK);
-            self.fill(rect(tip + direction.min(0) * 8, y - 30, 8, 60), BLACK);
+            self.skip_symbol(direction, x, y);
             self.tap(button(x, 90), action);
         }
 
@@ -653,17 +748,22 @@ mod tests {
 
     fn show(name: &str, model: &Model) -> Screen {
         let screen = draw(model, &mut Fonts::new(), SIZE.0, SIZE.1, Instant::now());
+        save(name, &screen);
+        screen
+    }
+
+    fn save(name: &str, screen: &Screen) {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/screens");
         std::fs::create_dir_all(folder).unwrap();
-        let mut file = format!("P5 {} {} 255\n", SIZE.0, SIZE.1).into_bytes();
+        let mut file =
+            format!("P5 {} {} 255\n", screen.canvas.width, screen.canvas.height).into_bytes();
         file.extend_from_slice(&screen.canvas.pixels);
         std::fs::write(format!("{folder}/{name}.pgm"), file).unwrap();
         for target in &screen.targets {
-            if !matches!(target.action, Action::Seek(_)) {
+            if !matches!(target.action, Action::Seek(_) | Action::Volume(_)) {
                 assert!(target.area.w >= 118 && target.area.h >= 118, "{name}: {:?}", target.area);
             }
         }
-        screen
     }
 
     fn collection() -> Collection {
@@ -759,6 +859,48 @@ mod tests {
         assert!(matches!(hit(618, y - 126), Some(Action::Seek(490..=510))));
         assert_eq!(hit(1128, 84), Some(Action::Quit));
         assert_eq!(hit(618, 600), None);
+    }
+
+    fn show_row(name: &str, model: &Model, height: i32) -> Screen {
+        let screen = row(model, &mut Fonts::new(), 1236, height);
+        save(name, &screen);
+        screen
+    }
+
+    #[test]
+    fn the_row_fits_the_room_below_the_panel() {
+        assert_eq!(row_height(1236, 318), Some(268));
+        assert_eq!(row_height(1236, 267), Some(150), "the short one");
+        assert_eq!(row_height(1236, 149), None);
+        assert_eq!(row_height(1072, 240), Some(232), "a smaller screen");
+    }
+
+    #[test]
+    fn taps_on_the_row_reach_the_right_control() {
+        let mut model = model(View::Playing);
+        model.player.volume = 40;
+        let full = show_row("row", &model, 268);
+        let at = |screen: &Screen, x, y| screen.hit(x, y).map(|target| target.action.clone());
+        assert_eq!(at(&full, 863, 74), Some(Action::Previous));
+        assert_eq!(at(&full, 1001, 74), Some(Action::PlayPause));
+        assert_eq!(at(&full, 1139, 74), Some(Action::Next));
+        assert_eq!(at(&full, 300, 74), None, "the song");
+        assert_eq!(at(&full, 85, 208), Some(Action::Quieter));
+        assert_eq!(at(&full, 1151, 208), Some(Action::Louder));
+        assert_eq!(at(&full, 147, 208), Some(Action::Volume(0)));
+        assert_eq!(at(&full, 618, 208), Some(Action::Volume(50)));
+        assert_eq!(at(&full, 1089, 208), Some(Action::Volume(100)));
+
+        let short = show_row("row-short", &model, 150);
+        assert_eq!(at(&short, 1001, 74), Some(Action::Quieter));
+        assert_eq!(at(&short, 1139, 74), Some(Action::Louder));
+        assert_eq!(at(&short, 725, 74), Some(Action::PlayPause));
+
+        model.message = Some("Headphones disconnected".into());
+        model.player.playback = Playback::Paused;
+        model.player.track =
+            Some(track(0, "A very long title that has to be cut somewhere", "Marlow"));
+        show_row("row-message", &model, 268);
     }
 
     #[test]

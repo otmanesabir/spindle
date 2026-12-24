@@ -41,6 +41,9 @@ can guide you with [this skill](skills/install-spindle/SKILL.md).
 ## Use
 
 - Press **✕** while music plays to keep listening while you read. Tap Spindle to come back.
+- Swipe down from the top while a song is loaded, and Spindle's controls are below the Kindle's own
+  panel. This is new and has not been tried on a real Kindle yet. It probably does not work in
+  KOReader, which pauses the program that manages the Kindle's windows.
 - Press **✕** while paused to end Spindle. In the background, it ends after ten quiet minutes.
 - Music pauses when you change or lose headphones. Press play to go on.
 - Music needs Wi-Fi. Spotify allows no downloads here.

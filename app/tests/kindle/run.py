@@ -33,6 +33,7 @@ import zlib
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent.parent / "kindle"))
 import test_install  # noqa: E402
+from panel import TITLE, TRANSIENT, Screen  # noqa: E402
 from port import KERNEL, Port  # noqa: E402
 PROGRAM = pathlib.Path(sys.argv[1]).resolve()
 # Places are given for a Paperwhite 11. Other screens are SPINDLE_TEST_SIZE, such as 1072x1448.
@@ -1302,13 +1303,251 @@ def spends(kindle, doing, cpu, wakes, calls=0, seconds=5):
     assert used[0] <= cpu and used[1] <= wakes and used[2] == 0 and asked <= calls, note
 
 
+class Sheet:
+    """A window of the Kindle's own, over whatever is on screen."""
+
+    def __init__(self, kindle, room=318, title="L:D_N:quick_ID:system", area=None):
+        x, y, width, height = area or (0, 0, SIZE[0], SIZE[1] - round(room * SCALE))
+        self.height, self.said = height, []
+        self.process = subprocess.Popen(
+            [sys.executable, HERE / "panel.py", title, *map(str, (x, y, width, height))],
+            env=kindle.environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        self.window = int(self.process.stdout.readline().split()[1])
+        threading.Thread(target=lambda: self.said.extend(self.process.stdout), daemon=True).start()
+
+    def tell(self, order):
+        self.process.stdin.write(order + "\n")
+        self.process.stdin.flush()
+
+    def end(self):
+        self.process.kill()
+        self.process.wait()
+
+
+def rows(kindle):
+    """The titles, places and owners of Spindle's controls below a panel."""
+    os.environ["DISPLAY"] = kindle.display
+    screen = Screen()
+    found = []
+    for window in screen.children():
+        title = screen.property(window, TITLE)
+        if title and b"N:spindle" in title and screen.shown(window):
+            owner, place = screen.property(window, TRANSIENT), screen.place(window)
+            # It may have gone in the meantime.
+            if owner and place:
+                found.append((title.decode(), place, struct.unpack("<I", owner)[0]))
+    screen.socket.close()
+    return found
+
+
+def a_book(kindle):
+    book = subprocess.Popen(["xlogo", "-geometry", "%dx%d+0+0" % SIZE], env=kindle.environment)
+    wait(lambda: 200 < kindle.picture(600, 20, 1, 1)[0], "the book")
+    time.sleep(1)
+    return book
+
+
+def controls_below_the_kindles_panel(kindle):
+    playing(kindle)
+    book = a_book(kindle)
+    page = kindle.picture()
+    sheet = Sheet(kindle)
+    wait(lambda: rows(kindle), "the controls")
+    time.sleep(0.5)
+    kindle.screenshot("live-panel")
+    [(title, place, owner)] = rows(kindle)
+    # The Kindle's window manager goes by these. tests/kindle-windows.py shows why.
+    assert title == "L:D_N:spindle_ID:system_NKF:true_LB:ON_HC:true_FS:S_FH:S", title
+    assert owner == sheet.window, "it does not belong to the panel"
+    assert place == (0, 0, SIZE[0], sheet.height + round(268 * SCALE)), place
+
+    before = len(kindle.commands())
+    for tap in ((1139, 1404), (863, 1404), (618, 1538), (1151, 1538), (85, 1538), (1001, 1404)):
+        kindle.tap(tap)
+        time.sleep(0.3)
+    wait(lambda: len(kindle.commands()) - before >= 6, "every control to answer")
+    sent = [json.loads(line) for line in kindle.lines("commands")[before:]]
+    assert [each["command"] for each in sent] == [
+        "skip_next", "skip_prev", "set_volume", "set_volume", "set_volume", "pause"], sent
+    assert [each["volume"] for each in sent[2:5]] == [50, 55, 50], sent
+    assert not sheet.said, "a tap on the controls reached the panel"
+    silent(kindle)
+
+    symbol = lambda: kindle.picture(963, 1364, 76, 80)
+    paused = symbol()
+    kindle.tap((1001, 1404))
+    wait(lambda: kindle.commands()[-1] == "play" and symbol() != paused, "the music again")
+    kindle.tap((600, 700))
+    wait(lambda: sheet.said, "the panel to be tapped")
+    assert len(kindle.commands()) - before == 7, "a tap on the panel reached Spindle"
+    sheet.tell("unmap")
+    wait(lambda: not rows(kindle), "the controls to go")
+    wait(lambda: kindle.picture() == page, "the book")
+    book.terminate()
+    book.wait()
+
+
+def the_controls_go_with_the_panel(kindle):
+    playing(kindle)
+    ways = {
+        "hidden": lambda sheet: sheet.tell("title L:D_N:quick_ID:system_HIDE:true"),
+        "unmapped": lambda sheet: sheet.tell("unmap"),
+        "closed": lambda sheet: sheet.end(),
+        "smaller": lambda sheet: sheet.tell(f"move 0 0 {SIZE[0]} 100"),
+        "all of the screen": lambda sheet: sheet.tell("move 0 0 %d %d" % SIZE),
+    }
+    for how, go in ways.items():
+        sheet = Sheet(kindle)
+        wait(lambda: rows(kindle), f"the controls before the panel is {how}")
+        go(sheet)
+        wait(lambda: not rows(kindle), f"the controls to go when the panel is {how}", 1)
+        sheet.end()
+    sheet = Sheet(kindle, title="L:D_N:quick_ID:system_HIDE:true")
+    time.sleep(0.5)
+    assert not rows(kindle), "there are controls below a hidden panel"
+    sheet.tell("title L:D_N:quick_ID:system_HIDE:false")
+    wait(lambda: rows(kindle), "the controls when the panel is shown")
+    sheet.tell(f"move 0 0 {SIZE[0]} {sheet.height - 40}")
+    wait(lambda: rows(kindle) and rows(kindle)[0][1][3] == sheet.height - 40 + round(268 * SCALE),
+         "the controls to move with the panel")
+    assert kindle.sound() and kindle.process.poll() is None
+    kindle.stop(signal.SIGKILL)
+    wait(lambda: not rows(kindle), "the controls to go with Spindle", 1)
+    sheet.end()
+
+
+def windows_vanish_all_the_time(kindle):
+    """The Kindle's own windows can go while Spindle is asking about them."""
+    playing(kindle)
+    os.environ["DISPLAY"] = kindle.display
+    screen = Screen()
+    for turn in range(1500):
+        window = screen.window("L:D_N:brief_ID:system", 100, 300, 400, 400)
+        screen.ask(8, 0, struct.pack("<I", window))
+        # Spindle asks four things within half a millisecond. This ends the window at each of them.
+        until = time.perf_counter() + turn % 50 / 100_000
+        while time.perf_counter() < until:
+            pass
+        screen.ask(4, 0, struct.pack("<I", window))
+        time.sleep(0.001)
+    sheet = Sheet(kindle)
+    wait(lambda: rows(kindle), "the controls", 3)
+    sheet.end()
+    wait(lambda: not rows(kindle), "the controls to go")
+    # The panel opens at the moment another window goes.
+    for turn in range(20):
+        brief = screen.window("L:D_N:brief_ID:system", 100, 300, 400, 400)
+        quick = screen.window("L:D_N:quick_ID:system", 0, 0, SIZE[0], sheet.height)
+        ask = lambda request, window: struct.pack("<BxHI", request, 2, window)
+        screen.socket.sendall(ask(8, brief) + ask(4, brief) + ask(8, quick))
+        wait(lambda: rows(kindle), f"the controls at turn {turn}", 2)
+        screen.ask(4, 0, struct.pack("<I", quick))
+        wait(lambda: not rows(kindle), f"the controls to go at turn {turn}", 2)
+    # A window may also get its title only when it is already there.
+    late = Sheet(kindle, title="")
+    time.sleep(0.3)
+    late.tell("title L:D_N:quick_ID:system")
+    wait(lambda: rows(kindle), "the controls below a panel with a late title", 2)
+    late.end()
+
+
+def the_controls_go_before_the_cleaning_up(kindle):
+    kindle.set("BTstate", "0")
+    playing(kindle)
+    sheet = Sheet(kindle)
+    wait(lambda: rows(kindle), "the controls")
+    kindle.set("hang-lipc-set-prop")
+    kindle.process.send_signal(signal.SIGTERM)
+    wait(lambda: not rows(kindle), "the controls to go", 2)
+    assert kindle.process.poll() is None, "there was nothing left to clean up"
+    (kindle.state / "hang-lipc-set-prop").unlink()
+    assert kindle.process.wait(10) == 0
+    sheet.end()
+
+
+def no_controls_without_a_player(kindle):
+    playing(kindle)
+    sheet = Sheet(kindle)
+    wait(lambda: rows(kindle), "the controls")
+    kindle.set("crash")
+    for _ in range(8):
+        for pid in kindle.lines("starts"):
+            if alive(pid):
+                os.kill(int(pid), signal.SIGKILL)
+        time.sleep(0.4)
+    wait(lambda: not rows(kindle), "the controls to go with Spotify's player", 20)
+    assert kindle.process.poll() is None
+    sheet.end()
+
+
+def controls_only_where_they_belong(kindle):
+    # The panel may have been open before Spindle.
+    sheet = Sheet(kindle)
+    kindle.start()
+    wait(lambda: any("/me/playlists" in r[2] for r in kindle.requests), "library request")
+    time.sleep(1)
+    assert not rows(kindle), "there are controls without any music"
+    loads_a_song(kindle)
+    wait(lambda: rows(kindle), "the controls when there is a song")
+    kindle.push(type="device_changed", is_active=False, device_name="Spindle")
+    wait(lambda: not rows(kindle), "the controls to go when another device plays")
+    kindle.push(type="device_changed", is_active=True, device_name="Spindle")
+    wait(lambda: rows(kindle), "the controls again")
+    sheet.end()
+    wait(lambda: not rows(kindle), "the controls to go")
+
+    width, height = SIZE
+    others = {
+        "a panel without room": Sheet(kindle, room=140),
+        "a dialog": Sheet(kindle, area=(100, 300, width - 200, height // 2 + 50)),
+        "a sheet from below": Sheet(kindle, area=(0, 300, width, height - 300)),
+        "a bar": Sheet(kindle, area=(0, 0, width, 150), title="L:C_N:topBar_ID:system"),
+        "an app": Sheet(kindle, title="L:A_N:application_ID:book"),
+        "no Kindle window": Sheet(kindle, title="anything"),
+    }
+    time.sleep(1)
+    assert not rows(kindle), "there are controls below something else"
+    for other in others.values():
+        other.end()
+    small = Sheet(kindle, room=200)
+    wait(lambda: rows(kindle), "the short controls")
+    time.sleep(0.4)
+    kindle.screenshot("live-panel-short")
+    assert rows(kindle)[0][1][3] == small.height + round(150 * SCALE)
+    small.end()
+
+
+def controls_below_the_panel_cost_little(kindle):
+    playing(kindle)
+    book, sheet = a_book(kindle), Sheet(kindle)
+    wait(lambda: rows(kindle), "the controls")
+    spends(kindle, "playing with the panel open", cpu=20, wakes=60)
+    kindle.tap((1001, 1404))
+    gst = lambda: subprocess.run(["pgrep", "-f", f"{kindle.root}/bin/gst"], capture_output=True).stdout
+    wait(lambda: not gst(), "the Kindle's sound program to end", 25)
+    spends(kindle, "paused with the panel open", cpu=1, wakes=1)
+    before = work(kindle.process.pid)[0]
+    for _ in range(20):
+        sheet.tell("unmap")
+        wait(lambda: not rows(kindle), "the controls to go")
+        sheet.tell("map")
+        wait(lambda: rows(kindle), "the controls")
+    print(f"      {(work(kindle.process.pid)[0] - before) / 20:.0f} ms each time the panel opens")
+    threads = lambda: len(list(pathlib.Path(f"/proc/{kindle.process.pid}/task").iterdir()))
+    files = lambda: len(list(pathlib.Path(f"/proc/{kindle.process.pid}/fd").iterdir()))
+    # 20 rows must not leave their threads or connections behind.
+    assert threads() < 20 and files() < 40, (threads(), files())
+    sheet.end()
+    book.terminate()
+    book.wait()
+
+
 def reading_costs_little(kindle):
     """The battery cannot be measured here, but what drains it can."""
     playing(kindle)
     spends(kindle, "playing", cpu=20, wakes=60)
-    book = subprocess.Popen(["xlogo", "-geometry", "%dx%d+0+0" % SIZE], env=kindle.environment)
-    wait(lambda: 200 < kindle.picture(600, 20, 1, 1)[0], "the book")
-    time.sleep(1)
+    book = a_book(kindle)
     page, sound = kindle.picture(), kindle.sound()
     spends(kindle, "playing behind a book", cpu=20, wakes=60)
     assert kindle.sound() > sound and kindle.picture() == page, "the book was disturbed"
@@ -2204,10 +2443,11 @@ SCENARIOS = [
     if callable(value) and getattr(value, "__code__", None)
     and value.__code__.co_varnames[:1] == ("kindle",) and name not in (
         "with_port", "on_the_port", "loads_a_song", "looks", "rests", "programs", "playing", "silent", "spends", "song", "signs_in_on_a_mac", "asks_to_sign_in", "installed", "tap_book", "on_the_drive", "ends",
-        "offered_player", "without_player", "installed_with_a_sign_in",
+        "rows", "a_book", "offered_player", "without_player", "installed_with_a_sign_in",
     )
 ]
-ALONE = [a_tap_is_answered_quickly, reading_costs_little, looking_for_usb_c_headphones_costs_little]
+ALONE = [a_tap_is_answered_quickly, reading_costs_little, looking_for_usb_c_headphones_costs_little,
+         controls_below_the_panel_cost_little]
 
 
 def check(scenario):
